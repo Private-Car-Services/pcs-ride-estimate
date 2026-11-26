@@ -8773,8 +8773,14 @@
     var b = "display:block;width:100%;text-align:left;margin:6px 0;padding:12px 14px;border:2px solid #d4af37;border-radius:12px;background:transparent;color:#f0d48a;font-weight:800;font-size:16px;cursor:pointer";
     return '<section class="side-section" id="god-home-menu"><h2>Home</h2>' +
       '<button type="button" style="' + b + '" data-god-menu="maint">\uD83D\uDD27 Vehicle Maintenance</button>' +
-      '<button type="button" style="' + b + '" data-god-menu="goal">\uD83D\uDCB0 Monthly Goal</button>' + /* v75g: goal.js, own password/PIN, local only */
+      /* v2.0m-cd (Matthew 2026-11-25): Monthly Goal button moved to the very top of God mode (vmGoalTopHtml); Vehicle Maintenance stays here */
       '</section>';
+  }
+  function vmGoalTopHtml() {
+    var b = "display:block;width:100%;text-align:left;margin:6px 0;padding:12px 14px;border:2px solid #d4af37;border-radius:12px;background:transparent;color:#f0d48a;font-weight:800;font-size:16px;cursor:pointer";
+    return '<div id="god-goal-top" style="margin:12px 18px 8px">' +
+      '<button type="button" style="' + b + '" data-god-menu="goal">\uD83D\uDCB0 Monthly Goal</button>' + /* v75g: goal.js, own password/PIN, local only */
+      '</div>';
   }
   document.addEventListener("click", function (e) { var t = e.target.closest ? e.target.closest("[data-god-menu]") : null; if (!t) return;
     var which = t.getAttribute("data-god-menu");
@@ -9574,7 +9580,8 @@
             '<button type="button" class="btn btn-ghost" id="god-logout">Sign out</button>' +
           "</div>" +
         "</header>" +
-        dayBoardHtml() +
+        /* v2.0m-cd (Matthew 2026-11-25): only Monthly Goal at the very top, above scheduled rides and map; one wrapper keeps the shell grid rows unchanged */
+        '<div id="god-top-wrap">' + vmGoalTopHtml() + dayBoardHtml() + "</div>" +
         '<div class="workspace">' +
           '<aside class="side">' +
             vmHomeMenuHtml() + /* v75 */

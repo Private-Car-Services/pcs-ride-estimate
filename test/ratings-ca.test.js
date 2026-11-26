@@ -56,7 +56,7 @@ test("God mode wires the section read-only through /god/ratings and loads god-ra
   const god = fs.readFileSync(path.join(__dirname, "../god/god.js"), "utf8"), html = fs.readFileSync(path.join(__dirname, "../god/index.html"), "utf8");
   assert.ok(god.indexOf('atxPost("/god/ratings", {})') >= 0);
   assert.ok(/god\\\/\(\?:discounts\|ratings\|/.test(god), "a read: no slowKick");
-  assert.ok(html.indexOf('./god-ratings.js?v=2.0m-ca2') >= 0 && html.indexOf('./god.js?v=2.0m-ca2') >= 0);
+  assert.ok(html.indexOf('./god-ratings.js?v=2.0m-ca2') >= 0 && html.indexOf('./god.js?v=2.0m-cd') >= 0);
   assert.ok(html.indexOf("god-ratings.js") < html.indexOf("./god.js?"), "loads before god.js");
   const src = fs.readFileSync(path.join(__dirname, "../god/god-ratings.js"), "utf8");
   assert.equal(/firebaseio|fetch\(|\.put\(|PATCH|DELETE/.test(src), false, "no direct database calls");
