@@ -10255,6 +10255,17 @@
           if (!force) render();
         });
       } catch (e) {}
+      try { /* v2.0m-ce: a drop-off added on the board reaches a meter that is already running with no destination */
+        var Mx = state.meter;
+        if (Mx && Mx.status === "running" && Mx.schedId && !Mx.dest) {
+          var rx = (rows || []).filter(function (r) { return r && r.id === Mx.schedId; })[0];
+          if (rx && rx.dropoff && isCoord(rx.dropoffLat) && isCoord(rx.dropoffLng)) {
+            Mx.dest = { label: String(rx.dropoff), sub: "", lat: +rx.dropoffLat, lng: +rx.dropoffLng };
+            meterRoute = null; meterSave(); meterRouteFetch(true); meterLiveAt = 0;
+            if (!force) render();
+          }
+        }
+      } catch (e) {}
       state.scheduledStamp = String(Date.now());
       /* v75h: background refresh redraws only when MY assigned list changed, and never mid-ride, during a meter, or while typing */
       var sig = schedSig();
