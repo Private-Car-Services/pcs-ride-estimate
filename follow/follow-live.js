@@ -434,7 +434,7 @@
     }
     if (fresh && S.mph !== null) { var m = Math.round(S.mphShown != null ? S.mphShown : S.mph); setText("fl-mph", m < 2 ? "0" : String(m)); setText("fl-mph-l", m < 2 ? "mph \u00b7 Stopped" : "mph"); setText("fl-mph-n", "Live speed"); }
     else { setText("fl-mph", "--"); setText("fl-mph-l", "mph"); setText("fl-mph-n", pAt ? "Last updated " + Math.max(1, Math.round((now - pAt) / 60000)) + " min ago" : "Waiting for the car"); }
-    var dest = e && e.to === "dest";
+    var dest = e && e.to ? e.to === "dest" : !!dest0(d);
     var nm = dest ? placeName(d.dest) : placeName(d.pickup);
     setText("fl-arr-k", dest ? "Arriving at the drop-off" : "Arriving at the pickup");
     if (etaOk) {
@@ -443,7 +443,7 @@
       try { t = ctTime(arr); } catch (x) {}
       setText("fl-arr-t", "about " + t);
       setText("fl-arr-m", (soonFired(dest ? "dest" : "pickup") && legOf(d) ? "Arriving shortly" : left + " min") + " \u00b7 " + Math.max(0, num(e.miles)).toFixed(1) + " mi");
-    } else { setText("fl-arr-t", "Updating\u2026"); setText("fl-arr-m", soonFired(dest ? "dest" : "pickup") && legOf(d) ? "Arriving shortly" : ""); }
+    } else { var se2 = staleEta(d, now), st2 = ""; if (se2) { try { st2 = ctTime(se2.arr); } catch (x) {} } setText("fl-arr-t", se2 && st2 ? "about " + st2 : "Updating\u2026"); setText("fl-arr-m", soonFired(dest ? "dest" : "pickup") && legOf(d) ? "Arriving shortly" : se2 ? "about " + se2.min + " min" + (se2.miles !== null ? " \u00b7 " + Math.max(0, se2.miles).toFixed(1) + " mi" : "") : ""); }
     setText("fl-arr-to", nm);
   }
   /* v2.0l item 7 (customer report 10/26): times are the ride's time (Central, the driver's zone), never the phone's zone, with "CT". */
