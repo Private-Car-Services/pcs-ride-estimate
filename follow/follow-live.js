@@ -558,10 +558,7 @@
       if (on) live.classList.add("fl-has-bill"); else live.classList.remove("fl-has-bill");
       if (had !== on && S.map) { try { S.map.invalidateSize(); } catch (e) {} }
     }
-    if (live && live.style && live.style.setProperty) { /* v2.0m-by: room above the taller linked bar (one line per invoice) */
-      if (m.rows && m.show) live.style.setProperty("padding-bottom", (20 + 30 * m.rows.length) + "px", "important");
-      else if (live.style.getPropertyValue && live.style.getPropertyValue("padding-bottom")) live.style.removeProperty("padding-bottom");
-    }
+    if (live && live.style && live.style.getPropertyValue && live.style.getPropertyValue("padding-bottom")) live.style.removeProperty("padding-bottom"); /* v2.0m-cg: the bar is in the flow now, no reserved room */
     if (!m.show) { el.hidden = true; if (el.textContent) el.textContent = ""; mark(false); return; }
     var html = billBarHtml(m);
     if (m.rows || m.link) { if (el.innerHTML !== html) el.innerHTML = html; }
