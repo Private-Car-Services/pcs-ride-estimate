@@ -3904,9 +3904,11 @@
      rental). dlPlate() = that confirmed plate for this login + Chicago day, else the profile plate; the day rule, postTripSince(Any),
      preTripLatest and dvirBlock all key off dlPlate(), so they follow the chosen vehicle. Cleared on every login / logout. */
   var VEH_PICK_KEY = "pcs-veh-pick";
-  function vehPickRead() { try { var p = JSON.parse(localStorage.getItem(VEH_PICK_KEY) || "null"); if (p && normalizePlate(p.plate) && Number(p.at) > 0 && chiDay(p.at) === chiDay(Date.now())) return p; } catch (e) {} return null; }
-  function vehPickSet(plate, how) { var pl = normalizePlate(plate || ""); if (!pl) return null; var p = { plate: pl, at: Date.now(), how: how || "gate" }; try { localStorage.setItem(VEH_PICK_KEY, JSON.stringify(p)); } catch (e) {} return p; }
-  function vehPickClear() { try { localStorage.removeItem(VEH_PICK_KEY); } catch (e) {} }
+  var vehPickMem = null; /* hotfix 12/8 (Matthew): phone storage full or blocked -> keep today's pick in memory so the picker does not reopen */
+  function vehPickOk(p) { return !!(p && normalizePlate(p.plate) && Number(p.at) > 0 && chiDay(p.at) === chiDay(Date.now())); }
+  function vehPickRead() { try { var p = JSON.parse(localStorage.getItem(VEH_PICK_KEY) || "null"); if (vehPickOk(p)) return p; } catch (e) {} return vehPickOk(vehPickMem) ? vehPickMem : null; }
+  function vehPickSet(plate, how) { var pl = normalizePlate(plate || ""); if (!pl) return null; var p = { plate: pl, at: Date.now(), how: how || "gate" }; vehPickMem = p; try { localStorage.setItem(VEH_PICK_KEY, JSON.stringify(p)); } catch (e) {} return p; }
+  function vehPickClear() { vehPickMem = null; try { localStorage.removeItem(VEH_PICK_KEY); } catch (e) {} }
   function dlPlate() { var p = vehPickRead(); return p ? normalizePlate(p.plate) : normalizePlate((readDriverAccount() || {}).carPlate || ""); }
   /* v2.0i (Harry, non-blocking): the day skip uses SERVER time (Worker /time), not the phone clock; unknown -> no day skip */
   var srvClock = { skew: null, at: 0 };
