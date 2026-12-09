@@ -7,7 +7,7 @@
    cannot decrypt. No network calls (CSP connect-src 'none'). Back up with "Export encrypted backup". */
 (function () {
   "use strict";
-  var GL_CSS = '#gl-screen{--bg:#0b1f0b;--card:#102810;--line:#2e5a2e;--green:#3fae5a;--lite:#7ee08f;--gold:#d4af37;--goldt:#f0d48a;--red:#ff8a80;--txt:#eef5ee}#gl-screen,#gl-screen *{box-sizing:border-box}#gl-screen,#gl-screen{margin:0;background:var(--bg);color:var(--txt);font:16px/1.35 -apple-system,system-ui,Segoe UI,Roboto,sans-serif}#gl-screen main{max-width:760px;margin:0 auto;padding:14px 14px 80px}#gl-screen h1{color:var(--goldt);font-size:24px;margin:6px 0 10px}#gl-screen .card{border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;background:var(--card)}#gl-screen .card.hero{border:2px solid var(--gold)}#gl-screen .card.day{border:2px solid var(--green);text-align:center;background:#0f300f}#gl-screen .card b.t{color:var(--goldt);font-size:17px}#gl-screen .grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}#gl-screen .big{flex:1 1 30%;min-width:110px;background:#163a16;border:1px solid var(--green);border-radius:10px;padding:8px}#gl-screen .big .v{font-size:22px;font-weight:900}#gl-screen .neg{color:var(--red)}#gl-screen .pos{color:var(--lite)}#gl-screen .fine{font-size:13px;color:#b9cdb9}#gl-screen table{width:100%;border-collapse:collapse}#gl-screen td,#gl-screen th{padding:4px 3px}#gl-screen td.r,#gl-screen th.r{text-align:right}#gl-screen tr.b{border-top:1px solid var(--line)}#gl-screen input,#gl-screen select{font-size:16px;padding:9px;border-radius:10px;border:1px solid #9ab79a;background:#fff;color:#000}#gl-screen .btn{font-weight:800;border-radius:12px;padding:10px 16px;border:2px solid var(--gold);background:linear-gradient(#f0d48a,#d4af37);color:#0b1f0b;cursor:pointer;font-size:16px}#gl-screen .btn.ghost{background:transparent;color:var(--goldt)}#gl-screen .total{font-size:42px;font-weight:900;color:var(--lite)}#gl-screen #gl-q-amt{font-size:28px;width:170px;text-align:right}#gl-screen label{display:inline-block;margin:4px 8px 4px 0}#gl-screen label span{display:block}#gl-screen .lock{max-width:420px;margin:12vh auto;padding:20px}#gl-screen .err{color:var(--red);min-height:1.2em}#gl-screen .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:center}#gl-screen .btn.ghost{background:#f3f4f6;color:#1a1a1a;border:2px solid #6b7280}#gl-screen .lock{color:#eef5ee}#gl-screen summary{cursor:pointer}#gl-screen input,#gl-screen .gl-ovin{pointer-events:auto;touch-action:manipulation;-webkit-user-select:text;user-select:text;position:relative;z-index:2}#gl-screen .gl-ovin::placeholder{color:#555;opacity:1}#gl-close{position:fixed;top:max(40px,calc(10px + env(safe-area-inset-top)));right:max(16px,env(safe-area-inset-right));z-index:9101;min-height:52px;min-width:120px;font-size:20px;font-weight:900;border-radius:14px;border:2px solid #fff;background:#1f8a3b;color:#fff;cursor:pointer}#gl-screen main{padding-top:100px}#gl-kp{display:none;position:fixed;left:0;right:0;bottom:0;z-index:9102;background:#0b3d17;border-top:3px solid #3fae5a;padding:10px max(10px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));box-shadow:0 -6px 24px rgba(0,0,0,.6)}#gl-kp .kp-top{display:flex;align-items:center;gap:10px;max-width:520px;margin:0 auto 8px}#gl-kp #gl-kp-lbl{flex:1;text-align:center;color:#fff;font-weight:800;font-size:17px}#gl-kp .kp-g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:520px;margin:0 auto}#gl-kp button{-webkit-user-select:none;user-select:none;touch-action:manipulation;cursor:pointer}#gl-kp .kp-g button{min-height:68px;font-size:32px;font-weight:800;border-radius:14px;border:2px solid #1f8a3b;background:#fff;color:#0b1f0b}#gl-kp .kp-g button:active{background:#c8f0d0}#gl-kp.whole button[data-k=\".\"]{visibility:hidden}#gl-kp.hold button[data-k=\"sys\"]{display:none}#gl-kp .kp-sm{min-height:48px;padding:8px 14px;font-size:16px;font-weight:800;border-radius:12px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-kp .kp-clr{background:#fff;color:#0b1f0b;border-color:#1f8a3b}#gl-kp .kp-done{display:block;width:100%;max-width:520px;margin:10px auto 0;min-height:68px;font-size:26px;font-weight:900;border-radius:14px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-screen.kp-open #gl-close{display:none}#gl-kb-tog{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:max(12px,env(safe-area-inset-bottom));z-index:9101;min-height:44px;padding:8px 14px;font-size:15px;font-weight:800;border-radius:12px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-screen.kp-open #gl-kb-tog{display:none!important}#gl-screen #gl-fuel-log{margin:8px 0 0;padding:0 0 0 1.2em;max-height:22em;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}#gl-screen #gl-past{text-align:left}#gl-screen #gl-past .gl-past-scroll{max-height:248px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}#gl-screen #gl-past .gl-pastday{display:block;width:100%;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;font-weight:700;text-align:left;cursor:pointer;touch-action:manipulation}#gl-screen #gl-past .gl-pastday[aria-pressed=true]{box-shadow:inset 0 0 0 2px #7ee08f}#gl-screen #gl-b-return-today{display:inline-block;width:auto;margin:0 0 6px;min-height:48px;font-size:17px;font-weight:900;touch-action:manipulation}#gl-screen #gl-fuel-month{margin:8px 0 4px}#gl-screen #gl-fuel-month .gl-fuel-mrow{display:flex;flex-wrap:wrap;gap:8px}#gl-screen #gl-fuel-month .gl-fuel-mrow + .gl-fuel-mrow{margin-top:8px}#gl-screen #gl-fuel-month .gl-fuel-mbox{flex:1 1 0;min-width:96px;text-align:center;background:#163a16;border:1px solid #1f8a3b;border-radius:10px;padding:8px}#gl-screen #gl-fuel-month .gl-fuel-mrow2 .gl-fuel-mbox{min-width:140px}#gl-screen #gl-fuel-month .gl-fuel-mbox .v{font-size:22px;font-weight:900;color:var(--lite)}#gl-screen #gl-fuel-month #gl-fuel-m-label{margin:6px 0 0}';
+  var GL_CSS = '#gl-screen{--bg:#0b1f0b;--card:#102810;--line:#2e5a2e;--green:#3fae5a;--lite:#7ee08f;--gold:#d4af37;--goldt:#f0d48a;--red:#ff8a80;--txt:#eef5ee}#gl-screen,#gl-screen *{box-sizing:border-box}#gl-screen,#gl-screen{margin:0;background:var(--bg);color:var(--txt);font:16px/1.35 -apple-system,system-ui,Segoe UI,Roboto,sans-serif}#gl-screen main{max-width:760px;margin:0 auto;padding:14px 14px 80px}#gl-screen h1{color:var(--goldt);font-size:24px;margin:6px 0 10px}#gl-screen .card{border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;background:var(--card)}#gl-screen .card.hero{border:2px solid var(--gold)}#gl-screen .card.day{border:2px solid var(--green);text-align:center;background:#0f300f}#gl-screen .card b.t{color:var(--goldt);font-size:17px}#gl-screen .grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}#gl-screen .big{flex:1 1 30%;min-width:110px;background:#163a16;border:1px solid var(--green);border-radius:10px;padding:8px}#gl-screen .big .v{font-size:22px;font-weight:900}#gl-screen .neg{color:var(--red)}#gl-screen .pos{color:var(--lite)}#gl-screen .fine{font-size:13px;color:#b9cdb9}#gl-screen table{width:100%;border-collapse:collapse}#gl-screen td,#gl-screen th{padding:4px 3px}#gl-screen td.r,#gl-screen th.r{text-align:right}#gl-screen tr.b{border-top:1px solid var(--line)}#gl-screen input,#gl-screen select{font-size:16px;padding:9px;border-radius:10px;border:1px solid #9ab79a;background:#fff;color:#000}#gl-screen .btn{font-weight:800;border-radius:12px;padding:10px 16px;border:2px solid var(--gold);background:linear-gradient(#f0d48a,#d4af37);color:#0b1f0b;cursor:pointer;font-size:16px}#gl-screen .btn.ghost{background:transparent;color:var(--goldt)}#gl-screen .total{font-size:42px;font-weight:900;color:var(--lite)}#gl-screen #gl-q-amt{font-size:28px;width:170px;text-align:right}#gl-screen label{display:inline-block;margin:4px 8px 4px 0}#gl-screen label span{display:block}#gl-screen .lock{max-width:420px;margin:12vh auto;padding:20px}#gl-screen .err{color:var(--red);min-height:1.2em}#gl-screen .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:center}#gl-screen .btn.ghost{background:#f3f4f6;color:#1a1a1a;border:2px solid #6b7280}#gl-screen .lock{color:#eef5ee}#gl-screen summary{cursor:pointer}#gl-screen input,#gl-screen .gl-ovin{pointer-events:auto;touch-action:manipulation;-webkit-user-select:text;user-select:text;position:relative;z-index:2}#gl-screen .gl-ovin::placeholder{color:#555;opacity:1}#gl-close{position:fixed;top:max(40px,calc(10px + env(safe-area-inset-top)));right:max(16px,env(safe-area-inset-right));z-index:9101;min-height:52px;min-width:120px;font-size:20px;font-weight:900;border-radius:14px;border:2px solid #fff;background:#1f8a3b;color:#fff;cursor:pointer}#gl-screen main{padding-top:100px}#gl-kp{display:none;position:fixed;left:0;right:0;bottom:0;z-index:9102;background:#0b3d17;border-top:3px solid #3fae5a;padding:10px max(10px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));box-shadow:0 -6px 24px rgba(0,0,0,.6)}#gl-kp .kp-top{display:flex;align-items:center;gap:10px;max-width:520px;margin:0 auto 8px}#gl-kp #gl-kp-lbl{flex:1;text-align:center;color:#fff;font-weight:800;font-size:17px}#gl-kp .kp-g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:520px;margin:0 auto}#gl-kp button{-webkit-user-select:none;user-select:none;touch-action:manipulation;cursor:pointer}#gl-kp .kp-g button{min-height:68px;font-size:32px;font-weight:800;border-radius:14px;border:2px solid #1f8a3b;background:#fff;color:#0b1f0b}#gl-kp .kp-g button:active{background:#c8f0d0}#gl-kp.whole button[data-k=\".\"]{visibility:hidden}#gl-kp.hold button[data-k=\"sys\"]{display:none}#gl-kp .kp-sm{min-height:48px;padding:8px 14px;font-size:16px;font-weight:800;border-radius:12px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-kp .kp-clr{background:#fff;color:#0b1f0b;border-color:#1f8a3b}#gl-kp .kp-done{display:block;width:100%;max-width:520px;margin:10px auto 0;min-height:68px;font-size:26px;font-weight:900;border-radius:14px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-screen.kp-open #gl-close{display:none}#gl-kb-tog{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:max(12px,env(safe-area-inset-bottom));z-index:9101;min-height:44px;padding:8px 14px;font-size:15px;font-weight:800;border-radius:12px;border:2px solid #fff;background:#1f8a3b;color:#fff}#gl-screen.kp-open #gl-kb-tog{display:none!important}#gl-screen #gl-fuel-log{margin:8px 0 0;padding:0 0 0 1.2em;max-height:22em;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}#gl-screen #gl-past{text-align:left}#gl-screen #gl-past .gl-past-scroll{max-height:248px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}#gl-screen #gl-past .gl-pastday{display:block;width:100%;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;font-weight:700;text-align:left;cursor:pointer;touch-action:manipulation}#gl-screen #gl-past .gl-pastday[aria-pressed=true]{box-shadow:inset 0 0 0 2px #7ee08f}#gl-screen #gl-b-return-today{display:inline-block;width:auto;margin:0 0 6px;min-height:48px;font-size:17px;font-weight:900;touch-action:manipulation}#gl-screen #gl-fuel-month{margin:8px 0 4px}#gl-screen #gl-fuel-month .gl-fuel-mrow{display:flex;flex-wrap:wrap;gap:8px}#gl-screen #gl-fuel-month .gl-fuel-mrow + .gl-fuel-mrow{margin-top:8px}#gl-screen #gl-fuel-month .gl-fuel-mbox{flex:1 1 0;min-width:96px;text-align:center;background:#163a16;border:1px solid #1f8a3b;border-radius:10px;padding:8px}#gl-screen #gl-fuel-month .gl-fuel-mrow2 .gl-fuel-mbox{min-width:140px}#gl-screen #gl-fuel-month .gl-fuel-mbox .v{font-size:22px;font-weight:900;color:var(--lite)}#gl-screen #gl-fuel-month #gl-fuel-m-label{margin:6px 0 0}#gl-screen .gl-month-folder{margin:8px 0 0}#gl-screen .gl-month-folder ul{margin:8px 0 0;padding:0 0 0 1.2em}@media (max-width:1032px){#gl-screen .gl-month-folder{padding-right:148px}#gl-screen .gl-month-folder li,#gl-screen .gl-month-folder summary{overflow-wrap:anywhere}}';
   var ITER = 600000, LOCK_MS = 5 * 60000, MINPW = 10;
   var LINES = [["pcs", "PCS (private clients)"], ["uber", "Uber"], ["lyft", "Lyft"], /* v76j (Matthew 10/19): PCS first + the default pick */ ["ofc", "Officiating (Football/Softball)"], ["va", "VA"], ["cash", "Cash"], ["oth", "Other"]];
   var EXP = [["exp", "Old fuel & expenses"]]; /* v76e: kept only so old entries still show; never offered, never in totals */
@@ -718,6 +718,99 @@
       "</div>" +
       '<p class="fine" id="gl-fuel-m-label">' + esc(f.label) + "</p></div>";
   }
+
+  /* Month folders are a view only: existing fuel / earnings records are never moved, rewritten, or deleted. */
+  var MONTH_FOLDER_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function monthKeyOf(iso) {
+    var m = /^(\d{4}-\d{2})/.exec(String(iso || ""));
+    return m ? m[1] : "";
+  }
+  function monthFolderLabel(key) {
+    var m = /^(\d{4})-(\d{2})$/.exec(String(key || "")), y, mo, name;
+    if (!m) return "";
+    y = m[1]; mo = +m[2];
+    name = MONTH_FOLDER_NAMES[mo - 1] || "";
+    return (mo < 10 ? "0" + mo : String(mo)) + "-" + y + " " + name;
+  }
+  function fuelFolderSpent(rows) {
+    var spent = 0, i, price;
+    rows = rows || [];
+    for (i = 0; i < rows.length; i++) {
+      price = Math.round(Number(rows[i] && rows[i].price) * 100) / 100;
+      if (isFinite(price)) spent += price;
+    }
+    return Math.round(spent * 100) / 100;
+  }
+  function fuelFolderGallons(rows) {
+    var gallons = 0, i, gal;
+    rows = rows || [];
+    for (i = 0; i < rows.length; i++) {
+      gal = Math.round(Number(rows[i] && rows[i].gallons) * 1000) / 1000;
+      if (isFinite(gal)) gallons += gal;
+    }
+    return Math.round(gallons * 1000) / 1000;
+  }
+  function earnFolderTotal(monthKey) {
+    /* Same value as the Month & year MONTHLY TOTAL box: calc(t).monthTotal / inc("m"), including adjustments, excluding exp. */
+    if (!/^\d{4}-\d{2}$/.test(String(monthKey || "")) || !D) return 0;
+    return calc(monthKey + "-01").monthTotal;
+  }
+  function monthFolderTitle(key, kind, total) {
+    var label = monthFolderLabel(key);
+    if (!label) return "";
+    if (kind === "fuel" && total != null && isFinite(Number(total))) return label + ": Fuel $" + Number(total).toFixed(2) + " total";
+    if (kind === "earn" && total != null && isFinite(Number(total))) return label + ": Earned $" + Number(total).toFixed(2) + " total";
+    return label;
+  }
+  function monthFolderHtml(key, inner, kind, total) {
+    var label = monthFolderTitle(key, kind, total);
+    if (!label || !inner) return "";
+    return '<details class="gl-month-folder" data-month="' + esc(key) + '"><summary>' + esc(label) + "</summary>" + inner + "</details>";
+  }
+  function splitMonthGroups(keys, currentKey) {
+    var current = [], folders = [], map = {}, order = [], i, k, key;
+    for (i = 0; i < keys.length; i++) {
+      k = keys[i];
+      key = monthKeyOf(k);
+      if (!key) continue;
+      if (key === currentKey) current.push(k);
+      else {
+        if (!map[key]) { map[key] = []; order.push(key); }
+        map[key].push(k);
+      }
+    }
+    for (i = 0; i < order.length; i++) folders.push({ key: order[i], items: map[order[i]] });
+    return { current: current, folders: folders };
+  }
+  function fuelRowMonthKey(r) {
+    var w = ctWall(Number(r && r.at) || 0);
+    if (!w || !w.y || !w.m) return "";
+    return String(w.y) + "-" + (w.m < 10 ? "0" : "") + String(w.m);
+  }
+  function fuelNowMonthKey(nowMs) {
+    nowMs = nowMs == null ? (fuelMonthNowMs != null ? fuelMonthNowMs : Date.now()) : nowMs;
+    var w = ctWall(nowMs);
+    return String(w.y) + "-" + (w.m < 10 ? "0" : "") + String(w.m);
+  }
+  function fuelMonthSplit(book, nowMs) {
+    var rows = fuelDisplayRows(book), cur = fuelNowMonthKey(nowMs), current = [], map = {}, order = [], folders = [], i, r, key;
+    for (i = 0; i < rows.length; i++) {
+      r = rows[i];
+      key = fuelRowMonthKey(r);
+      if (key === cur) current.push(r);
+      else if (key) {
+        if (!map[key]) { map[key] = []; order.push(key); }
+        map[key].push(r);
+      }
+    }
+    order.sort();
+    order.reverse();
+    for (i = 0; i < order.length; i++) folders.push({ key: order[i], items: map[order[i]] });
+    return { current: current, folders: folders, all: rows };
+  }
+  function fuelLogLis(rows) {
+    return rows.slice().reverse().map(function (r) { return "<li>" + fuelHist(r) + "</li>"; }).join("");
+  }
   function fuelHtml() {
     if (!fuelForMatthew()) return "";
     var book = (D && D.fuel) || {}, prev = fuelPrevOdo(book), rows = fuelDisplayRows(book);
@@ -743,7 +836,12 @@
       '<button type="button" class="btn" id="gl-fuel-save">Save fill</button><p class="fine" id="gl-fuel-msg"></p>' +
       '<p id="gl-fuel-out">Miles <b id="gl-fuel-miles">' + shown.miles + '</b> · MPG <b id="gl-fuel-mpg">' + shown.mpg + '</b> · Miles per tank <b id="gl-fuel-tank">' + shown.tank + '</b> · Price per mile <b id="gl-fuel-ppm">' + shown.ppm + "</b></p>" +
       miss +
-      (rows.length ? '<ul id="gl-fuel-log" data-view-rows="5" tabindex="0" aria-label="Fuel log">' + rows.slice().reverse().map(function (r) { return "<li>" + fuelHist(r) + "</li>"; }).join("") + "</ul>" : "") +
+      (function () {
+        var split = fuelMonthSplit(book), log = "", i;
+        if (split.current.length) log += '<ul id="gl-fuel-log" data-view-rows="5" tabindex="0" aria-label="Fuel log">' + fuelLogLis(split.current) + "</ul>";
+        for (i = 0; i < split.folders.length; i++) log += monthFolderHtml(split.folders[i].key, "<ul>" + fuelLogLis(split.folders[i].items) + "</ul>", "fuel", fuelFolderSpent(split.folders[i].items));
+        return log;
+      })() +
       "</section>";
   }
   function fuelPreview() {
@@ -782,7 +880,7 @@
     fuelMissOpen = false;
     save(); paint();
   }
-  if (typeof window !== "undefined") window.__pcsGoalFuel = { math: fuelMath, fmt: fuelFmt, when: fuelWhen, prev: fuelPrevOdo, rows: fuelRows, displayRows: fuelDisplayRows, owner: fuelForMatthew, seed: fuelSeedOdo, atFromInput: fuelAtFromInput, validateMissing: fuelValidateMissing, addMissing: fuelAddMissing, hist: fuelHist, logFit: fuelLogFit, logFitSoon: fuelLogFitSoon, logFitWatch: fuelLogFitWatch, monthStats: fuelMonthStats, monthFmt: fuelMonthFmt, monthNow: function (ms) { if (arguments.length) fuelMonthNowMs = (ms == null || ms === "" ? null : Number(ms)); return fuelMonthNowMs; } };
+  if (typeof window !== "undefined") window.__pcsGoalFuel = { math: fuelMath, fmt: fuelFmt, when: fuelWhen, prev: fuelPrevOdo, rows: fuelRows, displayRows: fuelDisplayRows, owner: fuelForMatthew, seed: fuelSeedOdo, atFromInput: fuelAtFromInput, validateMissing: fuelValidateMissing, addMissing: fuelAddMissing, hist: fuelHist, logFit: fuelLogFit, logFitSoon: fuelLogFitSoon, logFitWatch: fuelLogFitWatch, monthStats: fuelMonthStats, monthFmt: fuelMonthFmt, monthNow: function (ms) { if (arguments.length) fuelMonthNowMs = (ms == null || ms === "" ? null : Number(ms)); return fuelMonthNowMs; }, monthFolderLabel: monthFolderLabel, monthFolderTitle: monthFolderTitle, monthKeyOf: monthKeyOf, fuelMonthSplit: fuelMonthSplit, fuelNowMonthKey: fuelNowMonthKey, fuelFolderSpent: fuelFolderSpent, fuelFolderGallons: fuelFolderGallons };
   function paint() { paint.editK = null; /* v2.0d.4 r2 (Harry): every redraw rebuilds the add row as "Add", so no edit may survive it */
     if (snapToday()) save(); /* first open after midnight, or once goals are set */
     var c = calc(), s = D.settings, h = "";
@@ -888,17 +986,25 @@
   function bindReturnToday() { var b = document.getElementById("gl-b-return-today"); if (!b) return;
     b.onclick = onReturnToday; b.onpointerup = onReturnToday; b.ontouchend = onReturnToday;
     if (b.addEventListener) { b.addEventListener("click", onReturnToday); b.addEventListener("pointerup", onReturnToday); b.addEventListener("touchend", onReturnToday); } }
+  function pastDayRow(d, hr) {
+    var r = hr[d], on = paint.dayPick === d;
+    return '<tr class="b"><td style="text-align:left"><button type="button" class="gl-pastday" data-day="' + esc(d) + '" aria-pressed="' + (on ? "true" : "false") + '">' + esc(pdWk(d) + " " + fmtD(d)) + '</button></td><td class="r pos">' + $m(dayTotal(d), true) + '</td><td class="r">' + (r ? Math.floor(r.mins / 60) + "h " + (r.mins % 60) + "m" : "\u2014") + '</td><td class="r pos">' + (r && r.mins > 0 ? "$" + hrRateOf(dayTotal(d), r.mins).toFixed(2) : "\u2014") + "</td></tr>";
+  }
+  function pastDaysTable(days, hr) {
+    return '<table style="margin-top:8px"><tr class="fine"><th style="text-align:left">Past days</th><th class="r">Daily total</th><th class="r">On shift</th><th class="r">$/hr</th></tr>' + days.map(function (d) { return pastDayRow(d, hr); }).join("") + "</table>";
+  }
   function pastDaysHtml(t) { var hr = (D && D.dayHrs) || {}, list = pastDayKeys(t); if (!list.length) return "";
-    var fixed = false; list.forEach(function (d) { if (hrFixPast(hr, d, dayTotal(d))) fixed = true; }); /* v77.18: save the corrected rate once */
+    var fixed = false, g, folders = "", i; list.forEach(function (d) { if (hrFixPast(hr, d, dayTotal(d))) fixed = true; }); /* v77.18: save the corrected rate once */
     if (fixed && D) { try { var sp = save(); if (sp && sp.catch) sp.catch(function () {}); } catch (e) {} }
-    return '<div id="gl-past" tabindex="0" role="region" aria-label="Past days"><button type="button" class="btn" id="gl-b-return-today">Return to today</button><div class="gl-past-scroll" data-view-rows="7"><table style="margin-top:8px"><tr class="fine"><th style="text-align:left">Past days</th><th class="r">Daily total</th><th class="r">On shift</th><th class="r">$/hr</th></tr>' + list.map(function (d) { var r = hr[d], on = paint.dayPick === d;
-      return '<tr class="b"><td style="text-align:left"><button type="button" class="gl-pastday" data-day="' + esc(d) + '" aria-pressed="' + (on ? "true" : "false") + '">' + esc(pdWk(d) + " " + fmtD(d)) + '</button></td><td class="r pos">' + $m(dayTotal(d), true) + '</td><td class="r">' + (r ? Math.floor(r.mins / 60) + "h " + (r.mins % 60) + "m" : "\u2014") + '</td><td class="r pos">' + (r && r.mins > 0 ? "$" + hrRateOf(dayTotal(d), r.mins).toFixed(2) : "\u2014") + "</td></tr>"; }).join("") + "</table></div></div>"; }
+    g = splitMonthGroups(list, monthKeyOf(t));
+    for (i = 0; i < g.folders.length; i++) folders += monthFolderHtml(g.folders[i].key, pastDaysTable(g.folders[i].items, hr), "earn", earnFolderTotal(g.folders[i].key));
+    return '<div id="gl-past" tabindex="0" role="region" aria-label="Past days"><button type="button" class="btn" id="gl-b-return-today">Return to today</button><div class="gl-past-scroll" data-view-rows="7">' + (g.current.length ? pastDaysTable(g.current, hr) : "") + "</div>" + folders + "</div>"; }
   function hrPastHtml(day) { var r = ((D && D.dayHrs) || {})[day], mins = r && r.mins > 0 ? r.mins : 0, rate = mins ? hrRateOf(dayTotal(day), mins) : null, dur = mins ? Math.floor(mins / 60) + "h " + (mins % 60) + "m" : "";
     var text = mins ? ((rate == null || mins < 15 ? "\u2014" : "$" + rate.toFixed(2)) + "/hr \u00b7 " + dur + " on shift") : "\u2014";
     return '<div style="font-size:30px;font-weight:900;color:var(--lite,#7ee08f);line-height:1.2">' + esc(text) + "</div>"; }
   function hrPaint() { var el = typeof document !== "undefined" && document.getElementById("gl-hr"); if (!el || !D) return; var day = dayView(today()); el.innerHTML = day < today() ? hrPastHtml(day) : hrHtml(day); }
   if (typeof setInterval === "function") setInterval(hrPaint, 60000);
-  if (typeof window !== "undefined") window.__pcsGoalHourly = { hrCalc: hrCalc, hrText: hrText, hrShiftStart: hrShiftStart, hrPrevDay: hrPrevDay, hrSpans: hrSpans, hrDayStartMs: hrDayStartMs, hrRecord: hrRecord, hrNeedSave: hrNeedSave, hrRateOf: hrRateOf, hrFixPast: hrFixPast, pastDaysHtml: function (t) { return pastDaysHtml(t); }, pastDayKeys: function (t) { return pastDayKeys(t); }, dayPick: function (d, t) { return pickDay(d, t); }, hrPaint: function () { hrPaint(); } };
+  if (typeof window !== "undefined") window.__pcsGoalHourly = { hrCalc: hrCalc, hrText: hrText, hrShiftStart: hrShiftStart, hrPrevDay: hrPrevDay, hrSpans: hrSpans, hrDayStartMs: hrDayStartMs, hrRecord: hrRecord, hrNeedSave: hrNeedSave, hrRateOf: hrRateOf, hrFixPast: hrFixPast, pastDaysHtml: function (t) { return pastDaysHtml(t); }, pastDayKeys: function (t) { return pastDayKeys(t); }, dayPick: function (d, t) { return pickDay(d, t); }, hrPaint: function () { hrPaint(); }, splitMonthGroups: splitMonthGroups, monthFolderLabel: monthFolderLabel, monthFolderTitle: monthFolderTitle, monthKeyOf: monthKeyOf, earnFolderTotal: earnFolderTotal };
   function topHtml(c) {
     var g = c.g, h = "";
     h += '<div class="row" style="justify-content:space-between"><h1>Monthly Goal</h1><button class="btn ghost" id="gl-b-lock">Lock</button></div>';
