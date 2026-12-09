@@ -7969,9 +7969,10 @@
   window.__pcsGodCancel = cancelCalendarRide;
   /* ---------- v76b (Matthew 10/17): "Text my client a tracking link" on assigned board rides ----------
      Same link as the driver app (app.js folClean / FLWSHARE / FLWRDMAP c_<row id>). First tap makes (or reuses) the link,
-     second tap opens Messages to the rider's phone with the text filled in. Matthew presses Send; nothing is sent from here.
+     then the Worker (/sms/tracker, same as the driver app) texts the client from the PCS business line. v2.0m-cl (Matthew 12/9): the
+     old Messages link (his personal phone) shows only when the Worker could not send.
      The assigned driver's app keeps the map live once the driver heads out. Public copy = first name + addresses + status. */
-  var GFOL = { map: {}, busy: {}, err: {} };
+  var GFOL = { map: {}, busy: {}, err: {}, line: {} };
   var GFOL_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
   function gfolToken() {
     var c = window.crypto || window.msCrypto;
@@ -8006,21 +8007,36 @@
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(u).then(function () { done("copied"); }, function () { done(u); });
     else done(u);
   }
+  function gfolLineMsg(res, err) { /* pure (tested): what the one-tap PCS-line send said */
+    var w = res && res.why, n = res && res.count > 1 ? " (" + res.count + " numbers)" : "";
+    if (res && res.sent) return "Sent from the PCS line" + n + ".";
+    if (w === "wait") return "Just sent from the PCS line. Wait a minute before sending again.";
+    var why = ({ no_consent: "this client has not agreed to texts yet. Tap TEXTS OFF on the ride to record it, then try again",
+      line_inactive: "the PCS line is not active yet", limit: "this ride has reached today\u2019s text limit", no_phone: "this ride has no client phone",
+      ride_off: "texts are turned off for this ride", status: "this ride is finished or cancelled", link: "the tracking link was not ready" })[w];
+    if (!why && err) why = "could not reach the PCS line (" + String(err && err.message || err).slice(0, 80) + ")";
+    return "NOT sent from the PCS line: " + (why || "text failed (" + (w || "try again") + ")") + ". Use the button below to send it from your own phone.";
+  }
   function gfolHtml(r) {
     if (!r || !r.assignedDriverId || r.status === "completed" || r.status === "cancelled" || r.status === "deleted") return "";
     var g = GFOL.map[r.id], e = gfolE164(r.riderPhone), teenOn = gfolTeenOn(r), te = gfolE164(r.teenPhone), xe = gfolE164(r.extraPhoneOnce); /* v2.0m-ph2 */
     if (xe && (xe === e || xe === te)) xe = "";
     if (g && g.t) {
+      var ln = GFOL.line[r.id] || {}, lnOk = ln.st === "sent" || ln.st === "wait";
+      if (ln.st === "sending") return '<div class="gfol" style="margin:6px 0"><button type="button" class="btn btn-gold" disabled style="display:block;width:100%;min-height:52px;font-size:18px;font-weight:800">Sending from the PCS line\u2026</button></div>';
       var holderTok = gfolHolderTok(g, r), teenTok = teenOn && GFOL_TOKEN_RE.test(String(g.teenT || "")) ? String(g.teenT) : "", shareTok = gfolShareTok(g); /* v2.0m-ph2 */
       var msg = GFOL.msg && GFOL.msg[r.id] ? '<p class="fine" style="margin:4px 0;font-weight:700">' + esc(GFOL.msg[r.id]) + "</p>" : "";
-      return '<div class="gfol" style="margin:6px 0"><a class="btn btn-gold gfol-sms" style="display:block;text-align:center;min-height:52px;font-size:18px;font-weight:800;text-decoration:none;padding:12px" href="' +
+      var lnMsg = ln.msg ? '<p class="fine gfol-line-msg" style="margin:4px 0;font-weight:800;color:' + (lnOk ? "#8fe3a0" : "#ffb35c") + '">' + esc(ln.msg) + "</p>" : "";
+      var lnRetry = !lnOk && ln.st ? '<button type="button" class="btn btn-ghost gfol-retry" data-event-id="' + esc(r.id) + '" style="margin:2px 6px 2px 0">Try the PCS line again</button>' : "";
+      return '<div class="gfol" style="margin:6px 0">' + lnMsg + (lnOk ? "" : '<a class="btn btn-gold gfol-sms" style="display:block;text-align:center;min-height:52px;font-size:18px;font-weight:800;text-decoration:none;padding:12px" href="' +
         esc("sms:" + e + "?&body=" + encodeURIComponent(gfolMsg(r, holderTok))) + '">Open Messages' + (e ? " to " + esc(r.riderPhone) : "") + ": tracking link</a>" +
         (teenTok ? '<a class="btn btn-ghost gfol-sms-teen" style="display:block;text-align:center;min-height:48px;font-size:16px;font-weight:800;text-decoration:none;padding:10px;margin-top:6px" href="' +
           esc("sms:" + te + "?&body=" + encodeURIComponent(gfolMsg(r, teenTok))) + '">Open Messages' + (te ? " to " + esc(r.teenPhone) : "") + ": teen tracking link</a>" : "") +
         (xe ? (shareTok ? '<a class="btn btn-ghost gfol-sms-x" style="display:block;text-align:center;min-height:48px;font-size:16px;font-weight:800;text-decoration:none;padding:10px;margin-top:6px" href="' +
           esc("sms:" + xe + "?&body=" + encodeURIComponent(gfolMsg(r, shareTok))) + '">Open Messages to ' + esc(cphShow(r.extraPhoneOnce)) + ": share link (Additional number)</a>" :
-          '<p class="fine gfol-x-wait" style="margin:4px 0">Additional number ' + esc(cphShow(r.extraPhoneOnce)) + ": gets the share link (no fare, pay, tip or survey) when the tracker is texted.</p>") : "") + /* v2.0m-ph2 (Harry 11/20): never the holder link */
-        '<p class="fine" style="margin:4px 0">You press Send. The client sees the car and ETA once ' + esc(gfolFirst(r.assignedDriverName) || "the driver") + " heads out; fare and payment stay private.</p>" +
+          '<p class="fine gfol-x-wait" style="margin:4px 0">Additional number ' + esc(cphShow(r.extraPhoneOnce)) + ": gets the share link (no fare, pay, tip or survey) when the tracker is texted.</p>") : "")) + /* v2.0m-ph2 (Harry 11/20): never the holder link */
+        '<p class="fine" style="margin:4px 0">' + (lnOk ? "" : "You press Send. ") + 'The client sees the car and ETA once ' + esc(gfolFirst(r.assignedDriverName) || "the driver") + " heads out; fare and payment stay private.</p>" +
+        lnRetry +
         '<button type="button" class="btn btn-ghost gfol-copy" data-event-id="' + esc(r.id) + '" style="margin:2px 6px 2px 0">Copy link</button>' +
         (teenOn ? '<button type="button" class="btn btn-ghost gfol-copy-teen" data-event-id="' + esc(r.id) + '" style="margin:2px 6px 2px 0"' + (teenTok ? "" : " disabled") + ">Copy teen link</button>" : "") +
         msg +
@@ -8078,7 +8094,7 @@
       return put(gfolUrl("FLWSHARE", t), copy).then(function () { return put(gfolUrl("FLWRDMAP", key), row); }).then(function () { return t; });
       });
     }).then(function (t) { return fetch(gfolUrl("FLWRDMAP", "c_" + id)).then(function (x) { return x.ok ? x.json() : {}; }).then(function (prev) { return gfolEnsureRoles(id, r, t, prev); }); })
-      .then(function (row) { GFOL.busy[id] = false; GFOL.map[id] = row; renderBoardLists(); })
+      .then(function (row) { GFOL.busy[id] = false; GFOL.map[id] = row; renderBoardLists(); return gfolSend(id); })
       .catch(function (e) { GFOL.busy[id] = false; GFOL.err[id] = "The tracking link could not be made right now (" + (e && e.message || "try again") + ")."; renderBoardLists(); });
   }
   function gfolStop(id) {
@@ -8088,14 +8104,23 @@
       if (GFOL_TOKEN_RE.test(String(tok || ""))) fetch(gfolUrl("FLWSHARE", tok), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(function () {});
     });
     fetch(gfolUrl("FLWRDMAP", "c_" + id), { method: "DELETE" }).catch(function () {});
-    GFOL.map[id] = null; renderBoardLists();
+    GFOL.map[id] = null; GFOL.line[id] = null; renderBoardLists();
+  }
+  function gfolSend(id) { /* v2.0m-cl: the Worker texts the client from the PCS line (never the personal phone); the Messages link is the fallback */
+    if (GFOL.line[id] && GFOL.line[id].st === "sending") return Promise.resolve(null);
+    GFOL.line[id] = { st: "sending", msg: "" }; renderBoardLists();
+    return atxPost("/sms/tracker", { rideId: id }).then(function (d) {
+      if (d && d.godToken) { try { gqSetTok(d.godToken); gq.tokOn = true; } catch (e) {} }
+      GFOL.line[id] = { st: d && d.sent ? "sent" : d && d.why === "wait" ? "wait" : "fail", msg: gfolLineMsg(d) };
+    }, function (er) { GFOL.line[id] = { st: "fail", msg: gfolLineMsg(null, er) }; }).then(function () { renderBoardLists(); });
   }
   document.addEventListener("click", function (e) {
-    var b = e.target && e.target.closest ? e.target.closest(".gfol-make,.gfol-stop,.gfol-copy,.gfol-copy-teen") : null;
+    var b = e.target && e.target.closest ? e.target.closest(".gfol-make,.gfol-stop,.gfol-copy,.gfol-copy-teen,.gfol-retry") : null;
     if (!b) return;
     e.preventDefault();
     var id = b.getAttribute("data-event-id"); if (!id) return;
     if (b.classList.contains("gfol-stop")) { gfolStop(id); return; }
+    if (b.classList.contains("gfol-retry")) { gfolSend(id); return; }
     if (b.classList.contains("gfol-copy") || b.classList.contains("gfol-copy-teen")) {
       var r = gfolFind(id), g = GFOL.map[id]; if (!r || !g) return;
       var tok = b.classList.contains("gfol-copy-teen") ? g.teenT : gfolHolderTok(g, r);
@@ -8106,7 +8131,7 @@
     }
     gfolMake(id, gfolFind(id));
   });
-  window.__pcsGodFollow = { html: gfolHtml, msg: gfolMsg, e164: gfolE164, state: GFOL, place: gfolPlace, holderTok: gfolHolderTok, shareTok: gfolShareTok, teenOn: gfolTeenOn, ensureRoles: gfolEnsureRoles }; /* test hook */
+  window.__pcsGodFollow = { html: gfolHtml, msg: gfolMsg, e164: gfolE164, state: GFOL, place: gfolPlace, holderTok: gfolHolderTok, lineMsg: gfolLineMsg, send: gfolSend, shareTok: gfolShareTok, teenOn: gfolTeenOn, ensureRoles: gfolEnsureRoles }; /* test hook */
   /* ---------- v2.0m-by (Matthew 11/15): "Link ride" on a board card ----------
      Two rides, two invoices: Matthew links them by hand so ONE tracker goes out to both riders. Only linkGroup + linkedIds
      are written on each row (field-level PATCH). Invoices, prices, times and the driver assignment are never touched; every
