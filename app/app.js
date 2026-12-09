@@ -1,5 +1,45 @@
 /* v75g (Matthew): no light-gold text on white. Secondary/ghost buttons inside any white or light card become real buttons: light fill, dark text, visible border. */
 (function () { if (typeof document === "undefined") return; var st = document.createElement("style"); st.id = "pcs-v75g-contrast"; st.textContent = ".pcs-light-btn,[style*=\"background:#fff\"] .btn.ghost,[style*=\"background:#fff\"] .btn.secondary,[style*=\"background: #fff\"] .btn.ghost,[style*=\"background: #fff\"] .btn.secondary,[style*=\"background:#ffffff\"] .btn.ghost,[style*=\"background:#ffffff\"] .btn.secondary,[style*=\"background:white\"] .btn.ghost,[style*=\"background:white\"] .btn.secondary,.meter-qr .btn.ghost,.meter-rqr .btn.ghost"+"{background:#f3f4f6!important;color:#1a1a1a!important;-webkit-text-fill-color:#1a1a1a!important;border:2px solid #6b7280!important;border-radius:14px!important;padding:15px 16px!important;font-size:17px!important;font-weight:800!important;text-align:center!important;opacity:1}"+".pcs-light-btn:hover,.pcs-light-btn:focus-visible{background:#e5e7eb!important;color:#000!important}"; (document.head || document.documentElement).appendChild(st); })();
+/* v2.0m-ck (Matthew 12/9): phone storage full. (1) Every localStorage save that fails (quota) is kept in memory for the session, so odometer, trip, full map, inspection and vehicle saves stick instead of vanishing. (2) Before giving up, local copies of data the server already holds are trimmed: GPS points and tracks older than today, miles-row tracks older than 2 days, closed miles rows older than 10 days, inspection copies older than 3 days that the server history has, saved days older than 7 days. Open shifts, today and yesterday are never touched. */
+(function () { try {
+  if (typeof Storage === "undefined" || typeof window === "undefined" || !Storage.prototype || window.__pcsStoreShim) return;
+  var LS = window.localStorage; if (!LS) return;
+  window.__pcsStoreShim = 1;
+  var P = Storage.prototype, rs = P.setItem, rg = P.getItem, rr = P.removeItem, mem = {};
+  function isLS(s) { return s === LS; }
+  function day(t) { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t)); }
+  function cut(n) { return day(Date.now() - n * 86400000); }
+  function histDvir() { var out = {}; try { for (var i = 0; i < LS.length; i++) { var k = LS.key(i); if (/-hist$/.test(k)) { var o = JSON.parse(rg.call(LS, k) || "null"); if (o && o.dvir) Object.keys(o.dvir).forEach(function (d) { out[d] = 1; }); } } } catch (e) {} return out; }
+  function trim(k, v, deep) {
+    try {
+      var m, ch = false, c;
+      if (/^pcs-driver-miles-/.test(k)) { m = JSON.parse(v); c = cut(2); Object.keys(m).forEach(function (d) { var r = m[d]; if (d < c && r && typeof r === "object" && r.track) { delete r.track; ch = true; } });
+        if (deep) { c = cut(10); Object.keys(m).forEach(function (d) { var r = m[d]; if (d < c && r && typeof r === "object" && (r.shiftClosed || (r.endOdometer != null && r.endOdometer !== ""))) { delete m[d]; ch = true; } }); }
+        return ch ? JSON.stringify(m) : v; }
+      if (/^pcs-dl-pts-/.test(k)) { m = JSON.parse(v); var t0 = Date.now() - (deep ? 1 : 3) * 86400000; var f = m.filter(function (p) { return p && p[0] >= t0; }); return f.length < m.length ? JSON.stringify(f) : v; }
+      if (/^pcs-trk-/.test(k)) { m = JSON.parse(v); c = deep ? day(Date.now()) : cut(1); Object.keys(m).forEach(function (d) { if (d < c) { delete m[d]; ch = true; } }); return ch ? JSON.stringify(m) : v; }
+      if (/^pcs-dl-dvir-/.test(k)) { m = JSON.parse(v); c = cut(3); var hd = histDvir(); Object.keys(m).forEach(function (d) { if (d < c && hd[d]) { delete m[d]; ch = true; } }); return ch ? JSON.stringify(m) : v; }
+      if (/^pcs-dl-days-/.test(k) && deep) { m = JSON.parse(v); c = cut(7); Object.keys(m).forEach(function (d) { if (d < c) { delete m[d]; ch = true; } }); return ch ? JSON.stringify(m) : v; }
+      if (/-hist$/.test(k)) { m = JSON.parse(v); if (m && m.rows) Object.keys(m.rows).forEach(function (d) { var r = m.rows[d]; if (r && r.track) { delete r.track; ch = true; } }); return ch ? JSON.stringify(m) : v; }
+    } catch (e) {}
+    return v;
+  }
+  function relief(deep) {
+    var keys = []; try { for (var i = 0; i < LS.length; i++) keys.push(LS.key(i)); } catch (e) { return; }
+    keys.forEach(function (k) { if (!/^(pcs-driver-miles-|pcs-dl-pts-|pcs-trk-|pcs-dl-dvir-|pcs-dl-days-)|-hist$/.test(k)) return; try { var v = rg.call(LS, k); if (v == null) return; var n = trim(k, v, deep); if (n.length < v.length) rs.call(LS, k, n); } catch (e) {} });
+  }
+  P.setItem = function (k, v) {
+    if (!isLS(this)) return rs.call(this, k, v);
+    k = String(k); v = String(v);
+    try { rs.call(this, k, v); if (k in mem) delete mem[k]; return; } catch (e) {}
+    try { relief(false); rs.call(this, k, trim(k, v, false)); if (k in mem) delete mem[k]; return; } catch (e2) {}
+    try { relief(true); rs.call(this, k, trim(k, v, true)); if (k in mem) delete mem[k]; return; } catch (e3) {}
+    mem[k] = v;
+  };
+  P.getItem = function (k) { if (isLS(this)) { var s = String(k); if (s in mem) return mem[s]; } return rg.call(this, k); };
+  P.removeItem = function (k) { if (isLS(this)) { var s = String(k); if (s in mem) delete mem[s]; } return rr.call(this, k); };
+  window.__pcsStoreMem = function () { return Object.keys(mem); };
+} catch (e) {} })();
 /* Private Car Services starter. Preview only: no texts, no charges, no API key. Shared rides use Firebase REST when PCS_SYNC.databaseURL is set.
    v47 (Oct 6): structured addresses + stops, nearest-first place search, card step before PIN, working rider cancel,
    driver online time + screen wake lock.
