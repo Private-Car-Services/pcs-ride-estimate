@@ -11011,15 +11011,17 @@
   function navTestOn() { try { return localStorage.getItem(NAVTEST_KEY) === "1"; } catch (e) { return false; } }
   function schedFullOn() {
     var t = schedNavTrip(); if (!t) return false;
+    var fm = state.schedFullMem && state.schedFullMem[schedFullKey(t)]; if (fm) return fm === "1"; /* hotfix 12/9: tap sticks when phone storage is full */
     try { var fv = localStorage.getItem(schedFullKey(t)); return fv === "1" || (fv === null && navTestOn()); } catch (e) { return state.schedFullLeg === schedFullKey(t); } /* v75y test flag: full map opens by itself */
   }
   function schedFullSet(on) {
     var t = schedNavTrip(); if (!t) return;
     state.schedFullLeg = on ? schedFullKey(t) : "";
+    (state.schedFullMem = state.schedFullMem || {})[schedFullKey(t)] = on ? "1" : "0"; /* hotfix 12/9 */
     try { localStorage.setItem(schedFullKey(t), on ? "1" : "0"); } catch (e) {}
     schedFullApply();
   }
-  function schedFullClear(t) { if (t) try { localStorage.removeItem(schedFullKey(t)); } catch (e) {} state.schedFullLeg = ""; }
+  function schedFullClear(t) { if (t) { if (state.schedFullMem) delete state.schedFullMem[schedFullKey(t)]; try { localStorage.removeItem(schedFullKey(t)); } catch (e) {} } state.schedFullLeg = ""; }
   function schedArrivedNow() {
     var t = schedTripNow(); if (!t) return;
     schedFullClear(t);
@@ -11298,11 +11300,13 @@
   function rfsOn() {
     if (!rfsRunning()) return false;
     var M = state.meter;
+    var rm = state.rfsMem && state.rfsMem[rfsKey(M)]; if (rm) return rm === "1"; /* hotfix 12/9 */
     try { var v = localStorage.getItem(rfsKey(M)); if (v === null) v = localStorage.getItem(RFS_LAST_KEY); return v === "1"; } catch (e) { return state.rfsLeg === M.code; }
   }
   function rfsSet(on) {
     var M = state.meter; if (!M) return;
     state.rfsLeg = on ? M.code : "";
+    (state.rfsMem = state.rfsMem || {})[rfsKey(M)] = on ? "1" : "0"; /* hotfix 12/9 */
     try { localStorage.setItem(rfsKey(M), on ? "1" : "0"); localStorage.setItem(RFS_LAST_KEY, on ? "1" : "0"); } catch (e) {}
     rfsApply();
     if (!on) { var p = document.getElementById("meter-running"); if (p && p.scrollIntoView) try { p.scrollIntoView({ block: "start" }); } catch (e) {} }
