@@ -9865,6 +9865,7 @@
       prepaidTaxCents: raw.prepaidTaxCents != null && isFinite(+raw.prepaidTaxCents) ? Math.round(+raw.prepaidTaxCents) : null, prepaidInvoiceNo: String(raw.prepaidInvoiceNo || ""),
       prepaidVia: raw.prepaidVia ? String(raw.prepaidVia) : "", payState: raw.payState ? String(raw.payState) : "", invoiceStatus: raw.invoiceStatus ? String(raw.invoiceStatus) : "",
       sqInvoice: raw.sqInvoice && typeof raw.sqInvoice === "object" ? raw.sqInvoice : null,
+      paidMark: raw.paidMark === "paid" ? "paid" : "", /* v2.0m-cq: God's Paid mark, read by the driver's Ride ended screen */
       paidCash: raw.paidCash && typeof raw.paidCash === "object" ? raw.paidCash : null,
       paidCashOverride: raw.paidCashOverride && typeof raw.paidCashOverride === "object" ? raw.paidCashOverride : null,
       payUnverified: raw.payUnverified && typeof raw.payUnverified === "object" ? raw.payUnverified : null,
@@ -17332,6 +17333,17 @@
       );
     }
     if (meterKindOf(M) === "comparison") { setTimeout(function () { if (state.meter === M && M.status === "ended") { cmpFinish(M, Date.now()); meterSave(); meterStopTimers(); meterClear(); } }, 0); return ""; } /* v2.0m-e: an old ended Comparison ride saves and closes */
+    /* v2.0m-cq: already paid (Square / cash on the board): no Pay now, no Mark paid, no "Rider didn't pay". Finish = the same Done as after a payment. */
+    var paidInfo = meterEndedPaidInfo(M);
+    if (paidInfo) return (
+      '<section id="meter-ended-paid">' + meterTestTag(M) +
+      "<h2>Ride ended</h2>" +
+      '<p class="meter-paid" id="meter-ended-paid-label">' + esc(paidInfo.label) + "</p>" +
+      (paidInfo.invoiceNo ? '<p class="meter-sub" id="meter-ended-paid-inv">Invoice #' + esc(paidInfo.invoiceNo) + "</p>" : "") +
+      '<p class="meter-sub">Nothing to collect from the rider.</p>' +
+      (paidInfo.url ? '<p class="fine"><a id="meter-ended-receipt" href="' + esc(paidInfo.url) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "") +
+      '<button class="btn meter-big" type="button" id="meter-done">Finish</button>' +
+      "</section>");
     /* ended: pay */
     var linkOpen = P.status === "link_open" && M.link && M.link.url;
     var qr = linkOpen ? meterQrSvg(M.link.url) : "";
@@ -17377,6 +17389,45 @@
       "</section>"
     );
   }
+  /* v2.0m-cq (Matthew 12/10, Joseph Huff #000582): the "Ride ended" pay screen read only M.prepaid, so a ride whose Square invoice was
+     already PAID (God had hand-set Prepaid on the card, which the sync protects) still offered Pay now / Mark paid another way / Rider didn't pay.
+     Paid here means (Harry): (1) Square says THIS card's OWN invoice is PAID: sqInvoice status PAID / paid true AND sqInvoice number = the card's
+     own invoice number (prepaidInvoiceNo / invoiceNo); a receipt link alone, payState paid_square alone, or another card's invoice does not count;
+     a card still invoice_pending is not turned paid (same rule as the tracker); or (2) the card is prepaid === true; or (3) God paidMark "paid";
+     or (4) cash the assigned driver recorded / a God cash override with a reason. READ ONLY: no charge, no pay link, no write to any paid field.
+     null = the screen is unchanged. Pure helper (tested). */
+  function meterEndedPaidInfo(M) {
+    if (!M || M.status !== "ended" || !M.schedId) return null;
+    var P = M.pay || {};
+    if (P.status && P.status !== "unpaid") return null; /* a QR link is open, or a payment is already recorded: unchanged */
+    if (M.link && (M.link.url || M.link.id)) return null;
+    var r = null;
+    try { r = schedFind(M.schedId); } catch (e) { r = null; }
+    if (!r) return null;
+    var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    var own = invNorm(r.prepaidInvoiceNo || r.invoiceNo || ""), sqNo = q ? invNorm(q.number || q.invoiceNo || q.invoiceNumber || "") : "";
+    var pending = String(r.payState || r.paymentStatus || "").toLowerCase() === "invoice_pending";
+    var sqPaid = !!(q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID"));
+    var ownSq = !!(q && own && sqNo && own === sqNo); /* sqInvoice belongs to THIS card's own invoice number */
+    var branch = "";
+    if (sqPaid && own && sqNo && own === sqNo && !pending) branch = "square";
+    else if (r.prepaid === true && !(ownSq && !sqPaid)) branch = "prepaid"; /* v2.0m-cq r2 (Harry, God mode v77.26): Square says THIS card's own invoice is not paid -> Pay now. Own invoice = sqInvoice whose number equals the card's own; no sqInvoice, or a DIFFERENT invoice number, = no own Square invoice -> prepaid */
+    else {
+      var pc = r.paidCash, ov = r.paidCashOverride;
+      var cash = !!(pc && typeof pc === "object" && pc.by === "driver" && pc.driverId && r.assignedDriverId && pc.driverId === r.assignedDriverId) || !!(ov && typeof ov === "object" && String(ov.reason || "").trim());
+      if (ownSq && !sqPaid && !cash) branch = ""; /* v2.0m-cq r4 (Harry): Square says THIS card's own invoice is UNPAID and no recorded cash -> Pay now */
+      else if (r.paidMark === "paid") branch = "marked";
+      else { var w = ""; try { w = ridePayWord(r, M); } catch (e2) { w = ""; } if (w === "paid" && !(sqPaid && (!own || !sqNo || own !== sqNo))) branch = "marked"; }
+    }
+    if (!branch) return null;
+    var no = ""; try { no = String(rideInvoiceNoFrom(r, M) || "").replace(/^#/, "").trim(); } catch (e3) { no = ""; }
+    return { branch: branch, square: branch === "square", invoiceNo: no,
+      label: branch === "square" ? "Paid \u00b7 Square \u2713" : branch === "prepaid" ? "Paid \u00b7 Prepaid" : "Paid \u00b7 Marked paid",
+      url: branch === "square" ? (rideSquareHttps(q && (q.receipt_url || q.receiptUrl)) || rideSquareHttps(r.receiptUrl) || "") : "" }; /* the receipt link only with a verified Square payment */
+  }
+  if (typeof window !== "undefined") window.__pcsEndedPaid = { info: function (M, rides) { var pr = state.scheduledRides; if (rides) state.scheduledRides = rides; try { return meterEndedPaidInfo(M); } finally { state.scheduledRides = pr; } },
+    html: function (M, rides) { var pm = state.meter, pr = state.scheduledRides; state.meter = M; state.scheduledRides = rides || []; try { return meterScreen(); } finally { state.meter = pm; state.scheduledRides = pr; } } }; /* test hook: render only */
+  if (typeof window !== "undefined") window.__pcsEndedPaid.norm = function (id, raw) { return normalizeScheduleRow(id, raw); }; if (typeof window !== "undefined") window.__pcsEndedPaid.show = function (M, rides) { state.scheduledRides = rides || []; state.meter = M; state.meterOpen = true; render(); }; /* test / screenshot hook: draw this ended ride on screen, local only, writes nothing */
   function meterOnMap() {
     var M = state.meter;
     return ROLE === "driver" && !!M && M.status === "running";
@@ -17436,7 +17487,7 @@
     ensureMeterStyle();
     var f = M.fare || meterFare(M);
     return '<button class="meter-bar" type="button" id="meter-reopen">' +
-      (meterNumHidden(M) || !ridePriceOk(M) ? (M.status === "running" ? "Ride running · Open" : M.status === "paid" ? "Ride paid · Open" : "Ride ended · Open to get paid") : /* v2.0d r2: not a Metered ride, so never "Metered ride ..." */
+      (meterNumHidden(M) || !ridePriceOk(M) ? (M.status === "running" ? "Ride running · Open" : M.status === "paid" ? "Ride paid · Open" : meterEndedPaidInfo(M) ? "Ride ended · Open to finish" : "Ride ended · Open to get paid") : /* v2.0d r2: not a Metered ride, so never "Metered ride ..." */
       M.status === "running" ? 'Metered ride running · <span id="meter-bar-fare">' + meterMoneyShown(M, f.sub) + "</span> · Open" :
         M.status === "paid" ? "Metered ride paid · Open" : "Metered ride ended · " + meterMoneyShown(M, f.total) + " · Open to get paid") + "</button>";
   }
@@ -18374,7 +18425,7 @@
       ".meter-tip-box{margin:6px 0}.meter-tip-box summary{cursor:pointer;padding:6px 0}.meter-tips{display:flex;flex-wrap:wrap;gap:6px}.meter-tips .btn{flex:1 1 30%;margin:0;padding:8px 6px;font-size:14px}.meter-tips .btn.ghost{border:1px solid rgba(240,212,138,.65);border-radius:10px}" +
       ".meter-bd-box{padding:6px 10px;margin:6px 0}.meter-bd-box summary{cursor:pointer}.meter-bd-box #meter-breakdown{margin:6px 0 0;border:0;padding:0;background:none}" +
       "#meter-other-card{padding:10px 12px}#meter-other-card label{margin:6px 0 2px}#meter-other-card .btn{margin:4px 0}#meter-other-card input{padding:8px;font-size:18px}" +
-      "#meter-ended h2{margin:0 0 4px;font-size:22px}#meter-ended .meter-big{font-size:22px;padding:12px}" +
+      "#meter-ended h2,#meter-ended-paid h2{margin:0 0 4px;font-size:22px}#meter-ended .meter-big,#meter-ended-paid .meter-big{font-size:22px;padding:12px}" +
       ".pcs-est-about{background:none;border:0;padding:0;color:inherit;text-decoration:underline;font-size:12px;opacity:.85;cursor:pointer}.pcs-est-note{font-size:12px;margin:2px 2px 0;opacity:.9}" +
       ".meter-split .meter-col>*:first-child{margin-top:0}" +
       ".meter-h2{margin:0 0 4px;font-size:22px}" +
