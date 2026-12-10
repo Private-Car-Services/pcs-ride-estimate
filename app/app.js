@@ -9948,7 +9948,38 @@
     if (!r || r.prepaid !== true) return null;
     return { invoiceNo: String(r.prepaidInvoiceNo || r.invoiceNo || ""), amountCents: r.prepaidAmountCents != null && isFinite(+r.prepaidAmountCents) ? Math.round(+r.prepaidAmountCents) : (r.amountCents != null ? Math.round(+r.amountCents) : null),
       taxCents: r.prepaidTaxCents != null && isFinite(+r.prepaidTaxCents) ? Math.round(+r.prepaidTaxCents) : (r.taxCents != null ? Math.round(+r.taxCents) : null),
-      squarePaid: !!(r.sqInvoice && (r.sqInvoice.paid === true || String(r.sqInvoice.status || "").toUpperCase() === "PAID")) }; /* v77.26 */
+      squarePaid: !!(r.sqInvoice && (r.sqInvoice.paid === true || String(r.sqInvoice.status || "").toUpperCase() === "PAID")), /* v77.26 */
+      sq: sqMoneyOf(r.sqInvoice) }; /* v2.0m-ch: the paid invoice's own dollar fields, for the green paid block */
+  }
+  /* v2.0m-ch (Matthew 12/7): the green "Paid: Square verified" block shows Total plus tax, Tip, Grand total.
+     Source = the ride's Square invoice as the calendar sync / Worker saved it: subtotalCents + taxCents = totalCents (what the invoice
+     billed, NO tip); tipCents = the tip Square took on that invoice; paidTotalCents = totalCents + tipCents (what the rider paid).
+     Pure (tested). Anything not a real whole-cent number is null; null is never shown and never turned into $0. */
+  function sqCents(v) { if (v == null || v === "" || typeof v === "boolean") return null; var n = Number(v); return isFinite(n) && n >= 0 ? Math.round(n) : null; }
+  function sqMoneyOf(q) {
+    if (!q || typeof q !== "object") return null;
+    return { subtotalCents: sqCents(q.subtotalCents), taxCents: sqCents(q.taxCents), tipCents: sqCents(q.tipCents), totalCents: sqCents(q.totalCents), paidTotalCents: sqCents(q.paidTotalCents),
+      split: !!(q.leg || q.shared === true) };
+  }
+  function prepaidTotals(pp) {
+    var none = { total: null, tip: null, grand: null };
+    if (!pp || !pp.squarePaid) return none; /* only the green Paid block */
+    var q = pp.sq || null, amt = sqCents(pp.amountCents), tax = sqCents(pp.taxCents);
+    var split = !!(q && (q.split || (q.subtotalCents != null && amt != null && q.subtotalCents !== amt) || (q.taxCents != null && tax != null && q.taxCents !== tax)));
+    if (amt == null && q && !split) amt = q.subtotalCents; /* no verified amount: the paid invoice's own subtotal */
+    if (tax == null && q && !split && q.subtotalCents === amt) tax = q.taxCents; /* tax missing on the ride: only the invoice's own tax for the same subtotal */
+    var total = amt != null && tax != null ? amt + tax : null;
+    /* one invoice shared by several rides: its tip belongs to the whole invoice, so this ride shows no tip / grand total */
+    var tip = q && !split ? q.tipCents : null;
+    var grand = total != null && tip != null ? total + tip : null;
+    if (grand != null && q.paidTotalCents != null && q.paidTotalCents !== grand) { tip = null; grand = null; } /* Square's own paid total disagrees: show nothing rather than guess */
+    return { total: total, tip: tip, grand: grand };
+  }
+  function prepaidTotalsHtml(pp) {
+    var t = prepaidTotals(pp), rows = [["Total plus tax", t.total, "ptot-total"], ["Tip", t.tip, "ptot-tip"], ["Grand total", t.grand, "ptot-grand"]].filter(function (x) { return x[1] != null; });
+    if (!rows.length) return "";
+    return '<span class="pcs-prepaid-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
+      rows.map(function (x) { return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(money(x[1])) + "</span></span>"; }).join("") + "</span>";
   }
   /* v77.26 (Matthew 10/22): an invoice ride is PAID only when Square shows the payment; otherwise "waiting on Square" */
   function prepaidBadgeText(pp) { return (pp && pp.squarePaid ? "Paid: Square verified, invoice" : "Invoice sent, waiting on Square \u00b7 invoice") + (pp && pp.invoiceNo ? " #" + pp.invoiceNo : ""); }
@@ -10192,10 +10223,10 @@
     ["meter-inv-badge", "rfs-inv-badge"].forEach(function (id) { var el = document.getElementById(id); if (el && el.getAttribute("data-sig") !== rideInvoiceSig(i)) el.outerHTML = rideInvoiceBadgeHtml(i, id); });
   }
   if (typeof window !== "undefined") window.__pcsV20a = { shown: meterShown, info: rideInvoiceInfo, badge: rideInvoiceBadgeHtml };
-  function prepaidBadgeHtml(pp, id) {
+  function prepaidBadgeHtml(pp, id, withTotals) { /* v2.0m-ch: withTotals is true ONLY on the end-of-ride screen */
     if (!pp) return "";
     return '<p class="pcs-prepaid-badge"' + (id ? ' id="' + id + '"' : "") + ' style="margin:6px 0;background:#0b6b3a;color:#fff;border:2px solid #b8f0c8;border-radius:10px;padding:8px 10px;font-size:18px;font-weight:800;text-align:center">\u2713 ' +
-      esc(prepaidBadgeText(pp)) + '<br><span style="font-size:14px;font-weight:700;color:#e8fff0">Nothing to collect from the rider. End ride finishes with zero charge.</span></p>';
+      esc(prepaidBadgeText(pp)) + '<br><span style="font-size:14px;font-weight:700;color:#e8fff0">Nothing to collect from the rider. End ride finishes with zero charge.</span>' + (withTotals === true ? prepaidTotalsHtml(pp) : "") + "</p>";
   }
   /* fare numbers for the pay week: the invoice amount when PCS typed one, otherwise the meter fare */
   function prepaidWeekNumbers(pp, f, pct) {
@@ -10205,7 +10236,7 @@
     var com = pp && pp.amountCents != null ? Math.round(sub * (Number(pct) || 0) / 100) : (f && typeof meterCommissionCents === "function" ? meterCommissionCents(f, Number(pct) || 0) : Math.round(sub * (Number(pct) || 0) / 100));
     return { fareSub: sub, fareTax: tax, fareTotal: sub + tax, commissionCents: com };
   }
-  if (typeof window !== "undefined") window.__pcsPrepaid = { of: prepaidOf, badge: prepaidBadgeText, week: prepaidWeekNumbers }; /* test hook */
+  if (typeof window !== "undefined") window.__pcsPrepaid = { of: prepaidOf, badge: prepaidBadgeText, week: prepaidWeekNumbers, totals: prepaidTotals, totalsHtml: prepaidTotalsHtml, badgeHtml: prepaidBadgeHtml }; /* test hook */
   /* v77.11 (Matthew 10/20, audit): a ride with a saved/prepaid Square invoice NEVER shows a meter dollar amount. Miles/time are
      still tracked for records. Returns the text to show where the meter price would go (pure, tested). */
   function invoiceFareText(pp) {
@@ -17261,7 +17292,7 @@
       if (P.prepaid) return ( /* v75v */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
-        rideBillLabelHtml("prepaid", "meter-bill-label", M.prepaid && M.prepaid.invoiceNo) + prepaidBadgeHtml(M.prepaid, "meter-paid-prepaid") +
+        rideBillLabelHtml("prepaid", "meter-bill-label", M.prepaid && M.prepaid.invoiceNo) + prepaidBadgeHtml(M.prepaid, "meter-paid-prepaid", true) +
         '<p class="meter-paid" id="meter-paid-amount">' + (P.status === "invoice_pending" ? "Invoice sent, waiting on Square" : "Paid: Square verified") + "</p>" +
         '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' + /* v2.0l r3: no $ on a prepaid ride */
         '<p class="fine">Miles and time were kept for the record. A tip from the rider is welcome and stays yours.</p>' +
