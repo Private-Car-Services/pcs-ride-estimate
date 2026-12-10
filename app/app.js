@@ -4126,7 +4126,9 @@
   function missedPostDay() { var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); return !(p && Number(p.at) >= Number(x.at)); }).sort(); return ds[0] || null; }
   function availFlow() {
     qd.washAsk = false; /* v77.9 */
-    return Promise.all([dvirRefresh(), vmRefresh()]).then(function () {
+    /* v2.0m-cr (Matthew 12/10): the one-pre-trip-per-vehicle-per-day rule (preTripState, "day") reads the SERVER clock, which was synced only at the login gate and is gone after an app reload and 6 h after login: Offline -> Available then fell to the shift rules and a post-trip earlier the same day asked for a second pre-trip. Re-sync it here, capped at 4 s (never hangs Available). */
+    var srvSync = new Promise(function (res) { var tm = setTimeout(function () { res(null); }, 4000); srvClockSync().then(function (v) { clearTimeout(tm); res(v); }, function () { clearTimeout(tm); res(null); }); });
+    return Promise.all([dvirRefresh(), vmRefresh(), srvSync]).then(function () {
       if (dvirBlock()) { qd.brkMsg = availBlockMsg(dvirBlock()); render(); return; }
       if (vmBlocksNow().length) { qd.brkMsg = vmBlockMsg(); render(); return; } /* v2.0f maintenance hard block */
       var md = missedPostDay();
