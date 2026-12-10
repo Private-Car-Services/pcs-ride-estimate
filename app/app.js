@@ -28,12 +28,15 @@
     var keys = []; try { for (var i = 0; i < LS.length; i++) keys.push(LS.key(i)); } catch (e) { return; }
     keys.forEach(function (k) { if (!/^(pcs-driver-miles-|pcs-dl-pts-|pcs-trk-|pcs-dl-dvir-|pcs-dl-days-)|-hist$/.test(k)) return; try { var v = rg.call(LS, k); if (v == null) return; var n = trim(k, v, deep); if (n.length < v.length) rs.call(LS, k, n); } catch (e) {} });
   }
+  var reliefDeadAt = 0; /* v2.0m-cs (Matthew 12/10): the trim below parses and rewrites every miles / points / track / inspection copy, and every card redraw saves the follow draft once per ride, so a full phone ran that trim dozens of times per tap (4-5 s). When the deep trim already failed to make room, skip it for 60 s: the save goes straight to memory (same result as before, without the repeated scans). */
   P.setItem = function (k, v) {
     if (!isLS(this)) return rs.call(this, k, v);
     k = String(k); v = String(v);
     try { rs.call(this, k, v); if (k in mem) delete mem[k]; return; } catch (e) {}
+    if (reliefDeadAt && Date.now() - reliefDeadAt < 60000) { mem[k] = v; return; }
     try { relief(false); rs.call(this, k, trim(k, v, false)); if (k in mem) delete mem[k]; return; } catch (e2) {}
-    try { relief(true); rs.call(this, k, trim(k, v, true)); if (k in mem) delete mem[k]; return; } catch (e3) {}
+    try { relief(true); rs.call(this, k, trim(k, v, true)); if (k in mem) delete mem[k]; reliefDeadAt = 0; return; } catch (e3) {}
+    reliefDeadAt = Date.now();
     mem[k] = v;
   };
   P.getItem = function (k) { if (isLS(this)) { var s = String(k); if (s in mem) return mem[s]; } return rg.call(this, k); };
