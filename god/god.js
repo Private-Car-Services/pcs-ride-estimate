@@ -7986,6 +7986,27 @@
   function gfolLink(t) { try { return new URL("../follow/?t=" + t, window.location.href).href; } catch (e) { return ""; } }
   function gfolFirst(name) { var w = String(name || "").trim().split(/\s+/)[0] || ""; return /^[A-Za-z][A-Za-z'.-]{0,30}$/.test(w) ? w.charAt(0).toUpperCase() + w.slice(1) : ""; }
   function gfolE164(raw) { var d = String(raw || "").replace(/\D/g, ""); if (d.length === 11 && d.charAt(0) === "1") d = d.slice(1); return d.length === 10 && /^[2-9]/.test(d) ? "+1" + d : ""; }
+  /* v2.0m-bz5 (Matthew 11/17): Open Messages includes the account holder and this ride's Additional
+     number (extraPhoneOnce) in ONE iOS Messages compose. Single-number rides keep the old sms:+1A?&body= form.
+     Two or more use Apple's sms:/open?addresses=+1A,+1B&body= form. Numbers are E.164 and de-duplicated. The
+     teen tracking link stays a separate button (different URL). */
+  function gfolSmsPhones(r) {
+    var out = [], seen = {};
+    function add(raw) {
+      var e = gfolE164(raw);
+      if (e && !seen[e]) { seen[e] = true; out.push(e); }
+    }
+    if (r) { add(r.riderPhone); add(r.extraPhoneOnce); }
+    return out;
+  }
+  function gfolSmsHref(phones, body) {
+    var list = (phones || []).filter(Boolean), enc = encodeURIComponent(body || "");
+    if (list.length >= 2) return "sms:/open?addresses=" + list.join(",") + "&body=" + enc;
+    return "sms:" + (list[0] || "") + "?&body=" + enc;
+  }
+  function gfolSmsLabel(phones) {
+    return phones && phones.length ? " to " + phones.map(function (e) { return esc(cphShow(e)); }).join(", ") : "";
+  }
   function gfolMsg(r, t) { return gfolLink(t); } /* v2.0m-ax: Messages body is the tracker URL only */
   function gfolTxt(v, n) { return String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, n); }
   function gfolPlace(text, lat, lng) {
@@ -8028,8 +8049,13 @@
       var msg = GFOL.msg && GFOL.msg[r.id] ? '<p class="fine" style="margin:4px 0;font-weight:700">' + esc(GFOL.msg[r.id]) + "</p>" : "";
       var lnMsg = ln.msg ? '<p class="fine gfol-line-msg" style="margin:4px 0;font-weight:800;color:' + (lnOk ? "#8fe3a0" : "#ffb35c") + '">' + esc(ln.msg) + "</p>" : "";
       var lnRetry = !lnOk && ln.st ? '<button type="button" class="btn btn-ghost gfol-retry" data-event-id="' + esc(r.id) + '" style="margin:2px 6px 2px 0">Try the PCS line again</button>' : "";
+      /* v2.0m-bz5 helpers are used here, but the gold button stays the account holder only.
+         Current main (v2.0m-ph2, Harry 11/20) already gives extraPhoneOnce its own Open Messages
+         button with the share link. Putting extraPhoneOnce on this holder-link compose would send
+         the fare / tip / survey link to the Additional number, which that later rule forbids. */
+      var phones = gfolSmsPhones({ riderPhone: r.riderPhone });
       return '<div class="gfol" style="margin:6px 0">' + lnMsg + (lnOk ? "" : '<a class="btn btn-gold gfol-sms" style="display:block;text-align:center;min-height:52px;font-size:18px;font-weight:800;text-decoration:none;padding:12px" href="' +
-        esc("sms:" + e + "?&body=" + encodeURIComponent(gfolMsg(r, holderTok))) + '">Open Messages' + (e ? " to " + esc(r.riderPhone) : "") + ": tracking link</a>" +
+        esc(gfolSmsHref(phones, gfolMsg(r, holderTok))) + '">Open Messages' + gfolSmsLabel(phones) + ": tracking link</a>" +
         (teenTok ? '<a class="btn btn-ghost gfol-sms-teen" style="display:block;text-align:center;min-height:48px;font-size:16px;font-weight:800;text-decoration:none;padding:10px;margin-top:6px" href="' +
           esc("sms:" + te + "?&body=" + encodeURIComponent(gfolMsg(r, teenTok))) + '">Open Messages' + (te ? " to " + esc(r.teenPhone) : "") + ": teen tracking link</a>" : "") +
         (xe ? (shareTok ? '<a class="btn btn-ghost gfol-sms-x" style="display:block;text-align:center;min-height:48px;font-size:16px;font-weight:800;text-decoration:none;padding:10px;margin-top:6px" href="' +
@@ -8131,7 +8157,7 @@
     }
     gfolMake(id, gfolFind(id));
   });
-  window.__pcsGodFollow = { html: gfolHtml, msg: gfolMsg, e164: gfolE164, state: GFOL, place: gfolPlace, holderTok: gfolHolderTok, lineMsg: gfolLineMsg, send: gfolSend, shareTok: gfolShareTok, teenOn: gfolTeenOn, ensureRoles: gfolEnsureRoles }; /* test hook */
+  window.__pcsGodFollow = { html: gfolHtml, msg: gfolMsg, e164: gfolE164, smsPhones: gfolSmsPhones, smsHref: gfolSmsHref, smsLabel: gfolSmsLabel, state: GFOL, place: gfolPlace, holderTok: gfolHolderTok, lineMsg: gfolLineMsg, send: gfolSend, shareTok: gfolShareTok, teenOn: gfolTeenOn, ensureRoles: gfolEnsureRoles }; /* test hook */
   /* ---------- v2.0m-by (Matthew 11/15): "Link ride" on a board card ----------
      Two rides, two invoices: Matthew links them by hand so ONE tracker goes out to both riders. Only linkGroup + linkedIds
      are written on each row (field-level PATCH). Invoices, prices, times and the driver assignment are never touched; every
