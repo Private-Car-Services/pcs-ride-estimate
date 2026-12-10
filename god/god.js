@@ -326,6 +326,7 @@
       fixedFare: raw.fixedFare === true, completedEarly: raw.completedEarly === true, /* v73 fare-save fix */
       meterReadingCents: raw.meterReadingCents != null ? Number(raw.meterReadingCents) : raw.meterFareReadingCents != null ? Number(raw.meterFareReadingCents) : null, /* r7: record only (no screen shows it); non-Metered rides send it as meterFareReadingCents */ pricePending: raw.pricePending === true, meterCode: raw.meterCode ? String(raw.meterCode) : "",
       stopsGeo: Array.isArray(raw.stopsGeo) ? raw.stopsGeo : [], dropoffEdited: raw.dropoffEdited === true, dropoffEditedBy: raw.dropoffEditedBy ? String(raw.dropoffEditedBy) : "", /* v75r */
+      startEdited: raw.startEdited === true, startCalWas: raw.startCalWas ? String(raw.startCalWas) : "", endCalWas: raw.endCalWas ? String(raw.endCalWas) : "", calMove: raw.calMove && typeof raw.calMove === "object" ? raw.calMove : null, /* v2.0m-cn: time set by hand */
       pickupLat: isFinite(+raw.pickupLat) && raw.pickupLat != null && raw.pickupLat !== "" ? +raw.pickupLat : null, pickupLng: isFinite(+raw.pickupLng) && raw.pickupLng != null && raw.pickupLng !== "" ? +raw.pickupLng : null,
       dropoffLat: isFinite(+raw.dropoffLat) && raw.dropoffLat != null && raw.dropoffLat !== "" ? +raw.dropoffLat : null, dropoffLng: isFinite(+raw.dropoffLng) && raw.dropoffLng != null && raw.dropoffLng !== "" ? +raw.dropoffLng : null,
       estKey: String(raw.estKey || ""), estText: String(raw.estText || ""), estLoCents: Number(raw.estLoCents) || 0, estHiCents: Number(raw.estHiCents) || 0, estBy: String(raw.estBy || ""), /* v75s */
@@ -1345,6 +1346,99 @@
       });
     }).catch(function () { msg(/^Not saved/.test(state.boardNotice || "") ? state.boardNotice : "Save did not go through. Check the signal and tap again."); });
   }
+  /* ---------- v2.0m-cn (Matthew 12/9): change a ride's pickup DATE and TIME by hand on the dispatch board ----------
+     For a flight that lands early (12:30 AM flight, landed 10:15 PM). Saved on /rides/PCSCALND/{id}: start + end (end moves by the
+     same amount), startEdited:true so the calendar sync keeps it, startCalWas = the calendar's own start/end (so a later change
+     made in the Calendar app still wins), calMove = a note for the box-side sync to move the iCloud event to match.
+     All times are Chicago wall-clock times, whatever time zone the iPad is set to. */
+  var RT = { id: "", mode: "" };
+  var RT_TZ = "America/Chicago";
+  function rtFmt() { return new Intl.DateTimeFormat("en-US", { timeZone: RT_TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+  function rtPartsOf(ms) { var o = {}; rtFmt().formatToParts(new Date(ms)).forEach(function (p) { if (p.type !== "literal") o[p.type] = p.value; }); if (o.hour === "24") o.hour = "00"; return o; }
+  function rtOffsetMin(ms) { var o = rtPartsOf(ms); return Math.round((Date.UTC(+o.year, +o.month - 1, +o.day, +o.hour, +o.minute, +o.second) - Math.floor(ms / 1000) * 1000) / 60000); }
+  function rtDateTime(ms) { var o = rtPartsOf(ms); return { date: o.year + "-" + o.month + "-" + o.day, time: o.hour + ":" + o.minute }; } /* pure (tested) */
+  function rtToMs(dateStr, timeStr) { /* pure (tested): Chicago wall time -> epoch ms, NaN when blank, malformed, or a time that does not exist (spring-forward gap) */
+    var d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || "")), t = /^(\d{2}):(\d{2})(?::\d{2})?$/.exec(String(timeStr || ""));
+    if (!d || !t) return NaN;
+    var guess = Date.UTC(+d[1], +d[2] - 1, +d[3], +t[1], +t[2], 0), ms = guess - rtOffsetMin(guess) * 60000, off2 = rtOffsetMin(ms);
+    if (off2 !== rtOffsetMin(guess)) ms = guess - off2 * 60000;
+    var back = rtDateTime(ms);
+    return back.date === d[1] + "-" + d[2] + "-" + d[3] && back.time === t[1] + ":" + t[2] ? ms : NaN;
+  }
+  function rtIso(ms) { /* pure (tested): "2026-12-09T22:15:00-06:00", the same shape the calendar sync writes */
+    var o = rtPartsOf(ms), off = rtOffsetMin(ms), a = Math.abs(off), sg = off < 0 ? "-" : "+";
+    return o.year + "-" + o.month + "-" + o.day + "T" + o.hour + ":" + o.minute + ":" + o.second + sg + ("0" + Math.floor(a / 60)).slice(-2) + ":" + ("0" + (a % 60)).slice(-2);
+  }
+  function rtPlan(r, dateStr, timeStr, now) { /* pure (tested): { ok, patch, startIso, endIso } or { ok:false, err } */
+    if (!r || !r.id) return { ok: false, err: "ride" };
+    var ms = rtToMs(dateStr, timeStr);
+    if (!isFinite(ms)) return { ok: false, err: !dateStr || !timeStr ? "blank" : "nonexistent" };
+    var s0 = Date.parse(r.start || ""), e0 = Date.parse(r.end || "");
+    if (isFinite(s0) && Math.abs(s0 - ms) < 60000) return { ok: false, err: "same" };
+    var dur = isFinite(s0) && isFinite(e0) && e0 >= s0 ? e0 - s0 : 0, startIso = rtIso(ms), endIso = rtIso(ms + dur);
+    var was = r.startEdited === true && r.startCalWas ? { s: r.startCalWas, e: r.endCalWas || r.end || "" } : { s: r.start || "", e: r.end || "" }; /* the calendar's own time, kept from the FIRST hand edit */
+    return { ok: true, startIso: startIso, endIso: endIso, patch: { start: startIso, end: endIso, startEdited: true, startEditedBy: "god", startEditedAt: now,
+      startCalWas: was.s, endCalWas: was.e, calMove: { state: "pending", start: startIso, end: endIso, at: now }, updatedAt: now } };
+  }
+  function rtPlanMode(r, mode, value, now) { /* pure (tested): one box = one field. "date" keeps the time of day, "time" keeps the date; the end moves by the same shift */
+    var s0 = Date.parse(r && r.start || ""); if (!isFinite(s0)) return { ok: false, err: "ride" };
+    var cur = rtDateTime(s0);
+    return mode === "time" ? rtPlan(r, cur.date, value, now) : rtPlan(r, value, cur.time, now);
+  }
+  function rtNoteHtml(r) { /* pure (tested): one small line on the card: pending until the iCloud event is written, then "calendar updated", or the error */
+    var cm = r && r.calMove && typeof r.calMove === "object" ? r.calMove : null;
+    if (!r || !cm || (cm.state !== "pending" && cm.state !== "done" && cm.state !== "failed")) return "";
+    var s = cm.state === "done" ? "calendar updated" : cm.state === "failed" ? "calendar NOT updated" + (cm.why ? " (" + String(cm.why).slice(0, 80) + ")" : "") + " \u00b7 board time kept" : "updating the calendar\u2026 pending";
+    return '<p class="day-line fine rt-note rt-' + cm.state + '"><span>Time</span> set by hand in God mode \u00b7 ' + esc(s) + "</p>";
+  }
+  function rtButtonHtml(r) {
+    return rtNoteHtml(r) + '<button type="button" class="btn btn-gold btn-retime btn-retime-date" data-mode="date" data-event-id="' + esc(r.id) + '" style="margin:4px 6px 4px 0">Change date</button>' +
+      '<button type="button" class="btn btn-gold btn-retime btn-retime-time" data-mode="time" data-event-id="' + esc(r.id) + '" style="margin:4px 6px 4px 0">Change time</button>';
+  }
+  function rtClose() { var m = document.getElementById("rt-modal"); if (m) m.remove(); RT.id = ""; }
+  function rtOpen(id, mode) {
+    var r = dbDropRow(id); if (!r) return;
+    mode = mode === "time" ? "time" : "date";
+    rtClose(); RT.id = id; RT.mode = mode;
+    var cur = rtDateTime(Date.parse(r.start || "") || Date.now());
+    var big = "display:block;width:100%;min-height:56px;font-size:20px;font-weight:800;border-radius:12px;margin:8px 0;cursor:pointer;";
+    var fld = "display:block;width:100%;box-sizing:border-box;min-height:52px;font-size:20px;padding:8px 10px;border:2px solid #0b3d23;border-radius:10px;background:#fff;color:#111;margin:0 0 10px";
+    var m = document.createElement("div");
+    m.id = "rt-modal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true");
+    m.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;padding:56px 12px 12px;overflow:auto";
+    m.innerHTML = '<div style="background:#fff;color:#111;border:3px solid #0b6b3a;border-radius:16px;max-width:560px;width:100%;padding:16px">' +
+      '<button type="button" id="rt-close" style="' + big + 'background:#0b3d23;color:#fff;border:0;margin-top:0">Close</button>' +
+      '<h2 style="margin:4px 0 6px;color:#0b3d23">' + (mode === "time" ? "Change time" : "Change date") + ' \u00b7 ' + esc(r.rider || "ride") + "</h2>" +
+      '<p style="margin:0 0 10px;color:#374151">Now: ' + esc(fmtBoardWhenLine(r.start)) + " (Chicago time)</p>" +
+      (mode === "date" ? '<label for="rt-date" style="display:block;font-weight:800;color:#111;margin:0 0 4px">New date</label>' +
+        '<input id="rt-date" type="date" value="' + esc(cur.date) + '" style="' + fld + '">' : '<label for="rt-time" style="display:block;font-weight:800;color:#111;margin:0 0 4px">New time</label>' +
+        '<input id="rt-time" type="time" value="' + esc(cur.time) + '" style="' + fld + '">') +
+      '<p id="rt-msg" role="status" style="color:#7c2d12;font-weight:700;margin:6px 0;min-height:1.2em"></p>' +
+      '<button type="button" id="rt-save" style="' + big + 'background:#0b6b3a;color:#fff;border:0">Save</button>' +
+      '<p style="color:#374151;font-size:14px;margin:6px 0 0">' + (mode === "date" ? "The time of day stays the same." : "The date stays the same.") + ' The ride moves on the board and in the driver app. The end time moves by the same amount, and the calendar event is updated to match.</p>' +
+      "</div>";
+    document.body.appendChild(m);
+    document.getElementById("rt-close").addEventListener("click", rtClose);
+    document.getElementById("rt-save").addEventListener("click", rtSave);
+  }
+  function rtSave() {
+    var id = RT.id, r = dbDropRow(id); if (!id || !r) return Promise.resolve();
+    var msg = function (t) { var m = document.getElementById("rt-msg"); if (m) m.textContent = t; };
+    var d = document.getElementById("rt-date"), t = document.getElementById("rt-time");
+    var plan = rtPlanMode(r, d ? "date" : "time", (d || t) ? (d || t).value : "", Date.now());
+    if (!plan.ok) { msg(plan.err === "blank" ? "Pick a date and a time first." : plan.err === "same" ? "That is already the pickup time." : plan.err === "nonexistent" ? "That time does not exist that day (clocks change). Pick another." : "Could not read that date and time."); return Promise.resolve(); }
+    var btn = document.getElementById("rt-save"); if (btn) btn.disabled = true;
+    msg("Saving\u2026");
+    return godFetch(calendarUrl(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.patch) }).then(function (res) {
+      if (!res.ok) throw new Error("save");
+      Object.keys(plan.patch).forEach(function (k) { r[k] = plan.patch[k]; });
+      state.boardNotice = "Moved " + (r.rider || "the ride") + " to " + fmtBoardWhenLine(plan.startIso) + ".";
+      try { workerJson("/god/retime/queue", Object.assign({ id: id }, gqAuth())).catch(function () {}); } catch (eq) {} /* wakes the box so the iCloud event is written within seconds; an older Worker (404) just means the next sync does it */
+      rtClose();
+      return refresh();
+    }).catch(function () { if (btn) btn.disabled = false; msg("Save did not go through. Check the signal and tap again."); });
+  }
+  window.__pcsGodRetime = { dateTime: rtDateTime, toMs: rtToMs, iso: rtIso, plan: rtPlan, planMode: rtPlanMode, button: rtButtonHtml, note: rtNoteHtml, open: rtOpen, save: rtSave }; /* test hook */
   function rideStartMs(row) { var t = Date.parse(row && row.start || ""); return isFinite(t) ? t : 0; }
   function completedEarly(row) { return !!row && row.status === "completed" && (row.completedEarly === true || (rideStartMs(row) && Number(row.completedAt) && Number(row.completedAt) < rideStartMs(row))); }
   /* v73: Undo an early completion: back to "assigned", the driver's earnings entry for this ride is removed. */
@@ -6245,6 +6339,9 @@
     Array.prototype.forEach.call(board.querySelectorAll(".btn-prepaid"), function (btn) { /* v75v */
       btn.addEventListener("click", function () { dbPrepaidOpen(btn.getAttribute("data-event-id")); });
     });
+    Array.prototype.forEach.call(board.querySelectorAll(".btn-retime"), function (btn) { /* v2.0m-cn */
+      btn.addEventListener("click", function () { rtOpen(btn.getAttribute("data-event-id"), btn.getAttribute("data-mode")); });
+    });
     Array.prototype.forEach.call(board.querySelectorAll(".btn-edit-drop"), function (btn) { /* v75r */
       btn.addEventListener("click", function () { dbDropOpen(btn.getAttribute("data-event-id"), btn.getAttribute("data-field")); });
     });
@@ -8370,6 +8467,7 @@
           (st !== "completed" && st !== "cancelled" ? '<button type="button" class="btn btn-gold btn-edit-drop" data-event-id="' + esc(r.id) + '" data-field="pick" style="margin:4px 6px 4px 0">' + (r.pickup ? "Change pickup" : "Add pickup") + "</button>" + /* v75t */
             '<button type="button" class="btn btn-gold btn-edit-drop" data-event-id="' + esc(r.id) + '" data-field="drop" style="margin:4px 6px 4px 0">' + (r.dropoff ? "Change drop-off" : "Add drop-off") + "</button>" +
             '<button type="button" class="btn btn-ghost btn-edit-drop" data-event-id="' + esc(r.id) + '" data-field="stop" style="margin:4px 0">Stop…</button>' : "") +
+          (st !== "completed" && st !== "cancelled" ? rtButtonHtml(r) : "") + /* v2.0m-cn: change date & time by hand */
           (r.prepaid ? '<p class="day-line db-prepaid" style="background:' + (paidSquare(r) ? "#0b6b3a" : "#7c4a03") + ';color:#fff;font-weight:800;border-radius:8px;padding:4px 8px">' + (paidSquare(r) ? "\u2713 " : "\u23f3 ") + esc(prepaidLabel(r)) + "</p>" : "") + /* v75v */
           (st !== "cancelled" ? '<button type="button" class="btn btn-ghost btn-prepaid" data-event-id="' + esc(r.id) + '" style="margin:4px 0">' + (r.prepaid ? "Prepaid (Square invoice) \u2713" : "Prepaid (Square invoice)") + "</button>" : "") +
           (r.assignedDriverName
