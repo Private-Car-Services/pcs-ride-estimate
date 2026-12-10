@@ -11566,7 +11566,7 @@
   var FOL_HUB = "FLWSHARE", FOL_MAP_HUB = "FLWRDMAP";
   var FOL_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
   var FOL_KEY_RE = /^(r_[A-Z0-9]{4,16}|c_[A-Za-z0-9_-]{1,80})$/;
-  var FOL_END_SHOW_MS = 30 * 60000, FOL_MAX_AGE_MS = 24 * 3600000, FOL_PUSH_MS = 8000, FOL_BEAT_MS = 30000, FOL_MAP_POLL_MS = 30000;
+  var FOL_END_SHOW_MS = 30 * 60000, FOL_AFTER_RIDE_MS = 48 * 3600000, FOL_MAX_AGE_MS = 24 * 3600000, FOL_PUSH_MS = 8000, FOL_BEAT_MS = 30000, FOL_MAP_POLL_MS = 30000;
   var FOL_MINE_KEY = "pcs-follow-mine-v1", FOL_DRAFT_KEY = "pcs-follow-draft-v1";
   var FOL_STATUSES = { assigned: 1, on_way: 1, arrived: 1, picked_up: 1, completed: 1, cancelled: 1, ended: 1, stopped: 1 };
   var fol = { live: {}, fast: {}, map: {}, mapAt: {}, mapBusy: {}, lastPush: {}, lastSig: {}, lastSt: {}, off: false, shareOf: {} };
@@ -12176,6 +12176,7 @@
       var m = o[t];
       if (!FOL_TOKEN_RE.test(t) || !m) { delete o[t]; ch = true; return; }
       if (m.wiped) { if (now - (m.endedAt || m.at || 0) > 2 * FOL_MAX_AGE_MS) { delete o[t]; ch = true; } return; }
+      if (m.last === "completed" && m.endedAt && now - m.endedAt <= FOL_AFTER_RIDE_MS) return; /* v2.0m-ch2: a COMPLETED ride's copy + map row stay for the 48 h after-ride stars / tip / survey (v2.0m-ca); the page itself hides the map after 30 min. Before this the 30 min sweep turned it into "ended" and deleted the map row, so the tip step could never open late. */
       if (now - (m.at || 0) > FOL_MAX_AGE_MS || (m.endedAt && now - m.endedAt > FOL_END_SHOW_MS)) {
         folWipe(t, "ended"); m.wiped = true; m.endedAt = m.endedAt || now; ch = true;
         if (m.k && FOL_KEY_RE.test(m.k)) authFetch(folMapUrl(m.k)).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
@@ -12215,7 +12216,11 @@
     var e = folPhoneE164(phone), st = (fol.biz && fol.biz[k]) || {};
     /* v77.8 (Matthew 10/20): ONE tap texts the client from the PCS business line (picture card + tap-to-track link).
        Never opens Messages on the driver's phone. While the line activates, the button says so. */
-    var inactive = fol.bizInactive === true;
+    /* biz-recheck: "Business line activating" lasts about 60 s from when the Worker last said the line was not live, then the button checks again on the next tap. */
+    var inactive = fol.bizInactive === true && Date.now() - (Number(fol.bizInactiveAt) || 0) < 60000;
+    if (inactive && !fol.bizInactiveT && typeof setTimeout === "function") { /* biz-recheck: redraw the button once the 60 s are up */
+      fol.bizInactiveT = setTimeout(function () { fol.bizInactiveT = null; folRedraw(); }, Math.max(0, 60000 - (Date.now() - (Number(fol.bizInactiveAt) || 0))) + 250);
+    }
     if (k.indexOf("c_") !== 0) { /* on-demand app ride: the Worker texts scheduled board rides only; share the link without the personal phone */
       if (!live) folCommit(k, t, "driver", folDriverCtx(k) || { status: "assigned" });
       return '<button type="button" class="fol-big" data-fol-act="copy" data-fol-key="' + esc(k) + '">Copy the tracking link</button>' +
@@ -12253,7 +12258,7 @@
       return qWorker("/sms/tracker", { token: tk, rideId: id, body: folDriverMsg(link) });
     }).then(function (res) {
       if (res && res.cardKey) folCardKey(res.cardKey);
-      if (res && res.why === "line_inactive") fol.bizInactive = true; else if (res && res.sent) fol.bizInactive = false;
+      if (res && res.why === "line_inactive") { fol.bizInactive = true; fol.bizInactiveAt = Date.now(); } else if (res && res.sent) fol.bizInactive = false;
       cur.msg = folBizMsg(res); return res;
     }, function (err) { cur.msg = folBizMsg(null, err); return null; }).then(function (r) { cur.busy = false; folRedraw(); return r; });
   }
@@ -12748,7 +12753,7 @@
       var tk = typeof qToken === "function" ? qToken() : ""; if (!tk) return null;
       var link = folLink(t);
       return qWorker("/notify/onway", { token: tk, rideId: schedId, link: link, body: folDriverMsg(link) });
-    }).then(function (res) { if (res && res.cardKey) folCardKey(res.cardKey); if (res && res.why === "not_configured") fol.bizInactive = true; var m = folAutoMsg(res); if (m) schedMsgFor(schedId, m); return res; }).catch(function () { return null; });
+    }).then(function (res) { if (res && res.cardKey) folCardKey(res.cardKey); if (res && res.why === "not_configured") { fol.bizInactive = true; fol.bizInactiveAt = Date.now(); } var m = folAutoMsg(res); if (m) schedMsgFor(schedId, m); return res; }).catch(function () { return null; });
   }
   function folCardKey(set) { /* v77.3b: this driver's picture-card key, from the Worker (/notify/onway) */
     try { var lk = "pcs-dcard-key-" + driverPresenceId(); if (set && /^[A-Za-z0-9_-]{24}$/.test(String(set))) localStorage.setItem(lk, String(set)); var k = localStorage.getItem(lk) || ""; return /^[A-Za-z0-9_-]{24}$/.test(k) ? k : ""; } catch (e) { return ""; }
