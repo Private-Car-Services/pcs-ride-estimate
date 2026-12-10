@@ -11954,6 +11954,17 @@
     }).catch(function () {});
     return "";
   }
+  /* v2.0m-cn (Harry, #000656): the tracker must never offer "Pay invoice" for a ride the board shows as paid. The Worker's live Square
+     read says UNPAID for a ride paid another way (cash / manual mark / invoice paid before the Worker saw it); the board's own paid word wins,
+     with the receipt link when there is one. Paid is never turned back into unpaid here. */
+  function folPaidWins(share, r, M) {
+    if (!share || share.pay !== "unpaid") return share;
+    var w = "", bn = "";
+    try { w = ridePayWord(r, M); bn = invNorm(rideInvoiceNoFrom(r, M)); } catch (e) { w = ""; }
+    if (w !== "paid" || !bn || bn !== invNorm(share.invoiceNo)) return share; /* only the SAME invoice number: a different invoice stays the Worker's call */
+    var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    return { invoiceNo: share.invoiceNo, pay: "paid", url: rideSquareHttps(r && r.receiptUrl) || rideSquareHttps(q && (q.receipt_url || q.receiptUrl)) || "" };
+  }
   function folDriverCtxs() {
     if (ROLE !== "driver" || fol.off || !syncOn()) return [];
     var out = [], me = driverPresenceId(), M = state.meter, trip = schedTripNow(), here = folHere();
@@ -11985,7 +11996,7 @@
         if (e && !e.pending) eta = { to: "dest", miles: e.miles, min: e.min };
         if (meterRoute && meterRoute.line) route = meterRoute.line;
       }
-      var share = invoiceShareFromWorker(verInv[r.id]);
+      var share = folPaidWins(invoiceShareFromWorker(verInv[r.id]), r, onMeter ? M : null);
       if (!(share.pay && share.invoiceNo) && st !== "cancelled") {
         var boardNo = "";
         try { boardNo = String(rideInvoiceNoFrom(r, onMeter ? M : null) || "").replace(/^#/, "").replace(/\s+/g, ""); } catch (eInv) { boardNo = ""; }
@@ -12023,7 +12034,7 @@
      gets a fresh one; after Link a ride's old solo token is dropped (God mode also ends it at once). */
   function folLinkEntry(r, M) {
     var onM = M && M.schedId === r.id ? M : null, sh = { invoiceNo: "", pay: "" };
-    try { sh = invoiceShareFromWorker(verInv[r.id]); } catch (e) {}
+    try { sh = folPaidWins(invoiceShareFromWorker(verInv[r.id]), r, onM); } catch (e) {}
     if (sh.pay && sh.invoiceNo) return { invoiceNo: sh.invoiceNo, pay: sh.pay === "paid" ? "paid" : "unpaid" };
     var no = "", pay = "";
     try { no = String(rideInvoiceNoFrom(r, onM) || "").replace(/^#/, "").replace(/\s+/g, ""); } catch (e1) { no = ""; }
