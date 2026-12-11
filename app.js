@@ -63,24 +63,27 @@
   const MAX_STOPS = 5;
 
   const RATES = {
-    localBase: 11,
+    localBase: 11, /* v2.0m-cu: the day local base; each band now carries its own localBase (Square one-way items, Matthew 12/9) */
     extraPassenger: 5,
     extraStop: 11,
     shortNoticePct: 0.25,
     daytime: {
       label: 'Mon–Fri daytime (6:00 am–5:59 pm)',
+      localBase: 11,
       perMile: 1.1,
       airportDrop: 15.5,
       airportPick: 25,
     },
     weekendNight: {
       label: 'Nights, holidays & weekends (6:00–9:59 pm band / weekend daytime)',
+      localBase: 13.75,
       perMile: 1.38,
       airportDrop: 20,
       airportPick: 30,
     },
     late: {
       label: 'Late nights (10:00 pm–5:59 am)',
+      localBase: 17.19,
       perMile: 1.43,
       airportDrop: 30,
       airportPick: 50,
@@ -277,7 +280,7 @@
     const items = [];
     let subtotal = 0;
 
-    let base = RATES.localBase;
+    let base = tier.localBase != null ? tier.localBase : RATES.localBase; /* v2.0m-cu: band base $11 / $13.75 / $17.19 (airport bases below replace it, unchanged) */
     let baseLabel = 'Local base (includes 2 passengers)';
     const kind = airport && airport.kind;
     const where = airport && airport.label ? ' — ' + airport.label : '';
