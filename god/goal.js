@@ -308,9 +308,14 @@
   function pwScreen(msg) {
     var err = shell('<form id="gl-f-unlock"><p class="fine">Password needed once a day (resets at 4 AM).</p><p><input type="password" id="gl-pw" autocomplete="current-password" placeholder="Ledger password" style="width:100%" autofocus></p><button class="btn" type="submit">Unlock</button></form>', msg);
     lockWire(document.getElementById("gl-f-unlock"), document.getElementById("gl-pw"));
-    document.getElementById("gl-f-unlock").onsubmit = function (e) { e.preventDefault(); if (lockBusy) return; if (!val("gl-pw")) { err.textContent = "Type your password."; return; } lockBusy = true; err.textContent = "Unlocking\u2026";
-      kvGet("vault").then(function (v) { SY.pw = val("gl-pw"); return openWithPassword(v, SY.pw); }).then(function (r) { dek = r.key; D = r.d; return D.pin ? pinArm(D.pin) : null; })
-        .then(start).catch(function () { SY.pw = ""; lockBusy = false; err.textContent = "Wrong password."; var x = document.getElementById("gl-pw"); if (x) { x.value = ""; x.focus(); } }); };
+    document.getElementById("gl-f-unlock").onsubmit = function (e) { e.preventDefault(); if (lockBusy) return; var pwIn = val("gl-pw"); /* v2.0m-de: keep the password as it was when Unlock was pressed */
+      if (!pwIn) { err.textContent = "Type your password."; return; } lockBusy = true; err.textContent = "Unlocking\u2026";
+      var opened = false;
+      kvGet("vault").then(function (v) { SY.pw = pwIn; return openWithPassword(v, pwIn); }).then(function (r) { opened = true; dek = r.key; D = r.d; return D.pin ? pinArm(D.pin).catch(function () { return null; }) : null; }) /* v2.0m-de: the PIN copy is only a convenience; if saving it fails the password still opened the ledger */
+        .then(start).catch(function (er) { lockBusy = false;
+          if (opened) { SY.pw = pwIn; try { paint(); } catch (e2) {} if (app && document.getElementById("gl-top")) return; err.textContent = "Could not open the ledger. Try again."; return; } /* v2.0m-de: the password was right; a later step failed */
+          if (!(er && er.name === "OperationError")) { err.textContent = "Could not read the ledger on this device. Try again."; return; }
+          SY.pw = ""; err.textContent = "Wrong password."; var x = document.getElementById("gl-pw"); if (x) { x.value = ""; x.focus(); } }); };
   }
   function pinScreen(p, msg) {
     var left = PIN_TRIES - (p.fails || 0), hrs = Math.max(0, Math.round((p.exp - Date.now()) / 360000) / 10);
