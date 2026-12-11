@@ -993,8 +993,8 @@
     var EXTRA_FEE = 0;
     var INTL_ARRIVAL_CENTS = 1500;
     var INTL_ARRIVAL_LABEL = "International arrivals service fee";
-    var BASE_CENTS = 1100;
-    var METER_START_BASE = 11.00;
+    var BASE_CENTS = 1100; /* v2.0m-cu: the day base; airport fees stay figured from it */
+    var METER_START_BASE = { day: 11.00, night: 13.75, late: 17.19 }; /* v2.0m-cu: band base (same as app/app.js) */
     var METER_PROFILES = {
     day:   { name: "Day Trip",   hours: "Mon–Fri 6:00 am–5:59 pm",                   perMile: 1.10, perMinute: 0.40, entry: null, includedMiles: 1, minimum: null, step: 0.25, slowMph: 10, freeWaitSec: 120 },
     night: { name: "Night Trip", hours: "6:00–9:59 pm, weekends and holidays",       perMile: 1.38, perMinute: 0.40, entry: null, includedMiles: 1, minimum: null, step: 0.25, slowMph: 10, freeWaitSec: 120 },
@@ -1097,7 +1097,7 @@
     function meterProfileBand(key, why, holiday) {
     var P = METER_PROFILES[key] || METER_PROFILES.day;
     var c = function (d) { var n = Math.round(Number(d) * 100); return isFinite(n) && n > 0 ? n : 0; };
-    var start = P.entry != null && P.entry !== "" ? Number(P.entry) : Number(METER_START_BASE) + Number(P.perMile);
+    var start = P.entry != null && P.entry !== "" ? Number(P.entry) : Number(METER_START_BASE[key] != null ? METER_START_BASE[key] : METER_START_BASE.day) + Number(P.perMile); /* v2.0m-cu: band base */
     return {
       key: key, name: String(P.name || key), label: String(P.name || key) + (why || ""), hours: String(P.hours || ""), holiday: !!holiday,
       cents: c(P.perMile), perMinCents: c(P.perMinute), entryCents: c(start),
@@ -1135,6 +1135,16 @@
     }
     return { lines: lines, cents: airportCents + intlCents, airportCents: airportCents, intlCents: intlCents };
   }
+    function meterAirportBaseAdj(M) {
+      /* v2.0m-cu: an airport meter ride is priced off the airport base, not the band's local base. Run its meter from the $11 day
+         base + one mile, as before v2.0m-cu, so the start, the $0.25 steps, the minimum, the airport fee (airport base - $11) and the
+         total are exactly what they were. Taken from the ride's own saved start (start - included miles), so a ride started on an
+         older version is 0 here. Contract-rate rides: 0 (no airport fee on them). */
+      if (!M || M.rateOverride || meterTripOf(M).kind === "local") return 0;
+      var incl = M.includedMiles != null && isFinite(Number(M.includedMiles)) ? Math.max(0, Number(M.includedMiles)) : 0;
+      var local = (Number(M.baseCents) || 0) - Math.round(incl * (Number(M.perMileCents) || 0));
+      return Math.max(0, local - BASE_CENTS);
+    }
     function meterFare(M) {
     var miles = Math.max(0, Number(M && M.miles) || 0);
     var incl = M.includedMiles != null && isFinite(Number(M.includedMiles)) ? Math.max(0, Number(M.includedMiles)) : 0;
@@ -1142,12 +1152,13 @@
     var mileCents = Math.round(afterMiles * (Number(M.perMileCents) || 0));
     var waitMin = Math.max(0, Math.floor(Number(M.waitMin) || 0));
     var waitCents = waitMin * (Number(M.waitCentsPerMin) || 0);
-    var base = Number(M.baseCents) || 0;
+    var airAdj = meterAirportBaseAdj(M); /* v2.0m-cu: airport meter rides keep the $11-based start, so their totals do not move */
+    var base = Math.max(0, (Number(M.baseCents) || 0) - airAdj);
     var raw = base + mileCents + waitCents;
     var step = Math.max(0, Math.round(Number(M.stepCents) || 0));
     /* v71: clean quarter-dollar steps after the start (v70 counted the steps from the start: $12.10 -> $12.35 -> $12.60) */
     var stepped = raw <= base ? base : (step > 0 ? Math.max(base, Math.ceil(raw / step) * step) : raw);
-    var min = Math.max(0, Math.round(Number(M.minCents) || 0));
+    var min = Math.max(0, Math.round(Number(M.minCents) || 0) - airAdj);
     var final = !!M.status && M.status !== "running";
     var sub = final ? Math.max(min, stepped) : stepped;
     var air = meterAirportLines(M); /* v72t: airport fee + international arrival (taxed, like the quote page / app) */
