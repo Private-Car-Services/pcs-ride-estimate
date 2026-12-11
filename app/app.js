@@ -21715,6 +21715,7 @@
   if (typeof window !== "undefined") window.__pcsNavFix = { gate: navFixGate, snap: navSnapRoute, target: navFxTarget, note: navFxNote, state: function () { return nav.fx || null; }, why: function () { return nav.fxWhy; }, cfg: NAVFX, step: function () { return navFxStep(0); } }; /* test hook */
   function navGlideTo(pt) {
     if (!carMarker || !window.L) return;
+    if (ROLE === "driver" && navDrUse(pt)) return; /* v2.0m-db: predicted arrow every frame */
     var to = window.L.latLng(pt[0], pt[1]), cur = null;
     try { cur = carMarker.getLatLng(); } catch (e) {}
     if (glide.to && Math.abs(glide.to.lat - to.lat) < 1e-7 && Math.abs(glide.to.lng - to.lng) < 1e-7) return; /* same fix: keep gliding */
@@ -21725,6 +21726,94 @@
     if (!glide.raf) glide.raf = requestAnimationFrame(glideStep);
   }
   window.__pcsGlide = function () { return { gliding: !!glide.raf, to: glide.to && [glide.to.lat, glide.to.lng] }; };
+  /* v2.0m-db (Matthew 12/11, driving: "I need the refresh at 1/10 of a second, not 10 seconds" / "instantaneous"). The phone hands a
+     web app GPS about once a second, so between fixes the arrow is drawn every animation frame (~60/s) at a PREDICTED spot: the
+     latest fix + its speed x heading x the time since that fix ARRIVED (performance.now(), never the phone's timestamp), max 1.5 s.
+     A new fix is blended in over 250 ms from wherever the arrow is drawn (no jump); if the arrow is ahead of the new fix it slows
+     down instead of going backward. Under 1 m/s: no prediction, it sits at the fix. EVERY fix is used: no accuracy, age or jump gate
+     (cv's gate dropped fixes = the 7-9 s freeze). Display only: state.hereLat/hereLng, miles, route and turns are untouched. */
+  var NAVDR = { CAP_MS: 1500, BLEND_MS: 250, STOP_BLEND_MS: 300, MIN_MPS: 1, MAX_MPS: 50, SNAP_M: 1500, AHEAD_RATE: 0.8 };
+  var navDr = { s: null, prev: null, n: 0, frames: 0, raf: 0 };
+  function navDrNow() { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
+  /* one GPS fix in (every fix, called from onGpsFix): speed + heading for the prediction, and the blend from the arrow's current spot */
+  function navDrNote(pos, now) {
+    var c = pos && pos.coords; if (!c) return null;
+    var lat = +c.latitude, lng = +c.longitude; if (!isFinite(lat) || !isFinite(lng)) return null;
+    now = now == null ? navDrNow() : now;
+    var old = navDr.s, k = Math.cos(lat * Math.PI / 180);
+    var dE = old ? (lng - old.lng) * 111320 * k : 0, dN = old ? (lat - old.lat) * 111320 : 0, moved = Math.sqrt(dE * dE + dN * dN);
+    var dt = old ? (now - old.at) / 1000 : 0;
+    var acc = c.accuracy != null && isFinite(c.accuracy) && c.accuracy >= 0 ? +c.accuracy : 10, own = c.speed != null && isFinite(c.speed) && c.speed >= 0;
+    var mps, hdg;
+    if (own) mps = +c.speed;
+    else if (old && dt >= 0.3 && dt <= 5) { /* phone gave no speed: from the last two fixes, but only the part of the move bigger than the GPS noise, smoothed */
+      var noise = Math.sqrt(acc * acc + old.acc * old.acc) * 0.7, v = moved > noise ? moved / dt : 0;
+      mps = old.mps * 0.4 + v * 0.6; if (mps < NAVDR.MIN_MPS * 0.6) mps = 0;
+    } else mps = old ? old.mps : 0;
+    mps = Math.min(NAVDR.MAX_MPS, mps || 0);
+    if (c.heading != null && isFinite(c.heading) && c.heading >= 0 && mps >= NAVDR.MIN_MPS) hdg = +c.heading;
+    else if (old && !own && moved > Math.sqrt(acc * acc + old.acc * old.acc) * 0.7 && moved >= 8 && dt <= 5) { /* smoothed turn toward the new bearing (shortest way) */
+      var nb = (Math.atan2(dE, dN) * 180 / Math.PI + 360) % 360;
+      hdg = old.hdg == null ? nb : (old.hdg + (((nb - old.hdg) % 360 + 540) % 360 - 180) * 0.6 + 360) % 360;
+    } else hdg = old ? old.hdg : null;
+    var moving = mps >= NAVDR.MIN_MPS && hdg != null;
+    var r = moving ? hdg * Math.PI / 180 : 0;
+    var s = { lat: lat, lng: lng, k: k, at: now, acc: acc, mps: mps, hdg: hdg, moving: moving, vE: moving ? Math.sin(r) * mps : 0, vN: moving ? Math.cos(r) * mps : 0, oE: 0, oN: 0, oA: 0, uE: 0, uN: 0, snap: false, started: false, blend: NAVDR.BLEND_MS };
+    var cur = null; /* offset = where the arrow is drawn right now minus the new fix, in meters */
+    try { if (carMarker) { var m0 = carMarker.getLatLng(); if (m0 && isFinite(m0.lat)) cur = { lat: m0.lat, lng: m0.lng }; } } catch (e) {}
+    if (!cur && old) cur = navDrPos(old, now);
+    if (cur) {
+      var oE = (cur.lng - lng) * 111320 * k, oN = (cur.lat - lat) * 111320, off = Math.sqrt(oE * oE + oN * oN);
+      if (off > NAVDR.SNAP_M) s.snap = true;
+      else if (moving) { s.uE = Math.sin(r); s.uN = Math.cos(r); s.oA = oE * s.uE + oN * s.uN; s.oE = oE - s.oA * s.uE; s.oN = oN - s.oA * s.uN; }
+      else { s.oE = oE; s.oN = oN; }
+      /* keep the catch-up under ~12 m/s so a 40 m correction never jumps 7 m in one frame (still ~250 ms for small ones) */
+      if (!s.snap) s.blend = Math.max(s.moving ? NAVDR.BLEND_MS : NAVDR.STOP_BLEND_MS, Math.min(900, off / 12 * 1000));
+    }
+    navDr.prev = old; navDr.s = s; navDr.n += 1;
+    return s;
+  }
+  /* pure: where the arrow is drawn at time `now` for sample s */
+  function navDrPos(s, now) {
+    var tau = Math.max(0, Math.min(NAVDR.CAP_MS, now - s.at)), sec = tau / 1000;
+    var e = 0, n = 0;
+    if (s.moving) { e = s.vE * sec; n = s.vN * sec; }
+    var bl = s.blend || (s.moving ? NAVDR.BLEND_MS : NAVDR.STOP_BLEND_MS), x = Math.min(1, tau / bl), w = 1 - x * x * (3 - 2 * x);
+    e += s.oE * w; n += s.oN * w;
+    if (s.oA) { /* along the direction of travel: behind -> catch up in the blend; ahead -> slow down, never go backward */
+      var a = s.oA > 0 ? Math.max(0, s.oA - NAVDR.AHEAD_RATE * s.mps * sec) : s.oA * w; /* ahead: arrow runs at 20% speed until the fix catches up */
+      e += a * s.uE; n += a * s.uN;
+    }
+    return { lat: s.lat + n / 111320, lng: s.lng + e / (111320 * s.k) };
+  }
+  function navDrDone(s, now) { var tau = now - s.at; return s.moving ? tau >= Math.max(NAVDR.CAP_MS, s.blend || 0) : tau >= (s.blend || NAVDR.STOP_BLEND_MS); }
+  function navDrStep(t) {
+    glide.raf = 0;
+    var s = navDr.s;
+    if (!carMarker || !s || !window.L) return;
+    var now = navDrNow(), p = navDrPos(s, now), ll = window.L.latLng(p.lat, p.lng);
+    try { carMarker.setLatLng(ll); } catch (e) {}
+    navFollowPan(ll);
+    navDr.frames += 1;
+    if (!navDrDone(s, now) && typeof requestAnimationFrame === "function" && !document.hidden) glide.raf = requestAnimationFrame(navDrStep);
+  }
+  /* navGlideTo hook: true when the arrow is being drawn from the prediction for this fix */
+  function navDrUse(pt) {
+    var s = navDr.s;
+    if (!s || Math.abs(s.lat - pt[0]) > 1e-7 || Math.abs(s.lng - pt[1]) > 1e-7 || navDrNow() - s.at > NAVDR.CAP_MS) return false;
+    if (s.started) return true; /* same fix again: keep drawing */
+    s.started = true;
+    if (s.snap || typeof requestAnimationFrame !== "function" || document.hidden) {
+      if (glide.raf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(glide.raf); glide.raf = 0; }
+      var to = window.L.latLng(s.lat, s.lng); s.oE = s.oN = s.oA = 0;
+      try { carMarker.setLatLng(to); } catch (e) {} glide.to = to; navFollowPan(to); return true;
+    }
+    glide.to = window.L.latLng(s.lat, s.lng);
+    if (glide.raf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(glide.raf); glide.raf = 0; }
+    glide.raf = requestAnimationFrame(navDrStep);
+    return true;
+  }
+  if (typeof window !== "undefined") window.__pcsNavDr = { note: navDrNote, pos: navDrPos, cfg: NAVDR, state: function () { return { n: navDr.n, frames: navDr.frames, s: navDr.s, running: !!glide.raf }; } }; /* test hook */
   function navBindMap() {
     if (!liveMap || nav.bound === liveMap) return;
     nav.bound = liveMap;
@@ -22174,6 +22263,7 @@
           hdg: c76.heading != null && isFinite(c76.heading) && c76.speed != null && c76.speed > 0.8 ? c76.heading : null, at: now76, rawHdg: c76.heading != null && isFinite(c76.heading) ? +c76.heading : null, acc: c76.accuracy != null && isFinite(c76.accuracy) ? +c76.accuracy : null };
       } catch (e) {}
       try { navNoteHeading(pos); } catch (e) {} /* v72u */
+      try { navDrNote(pos); } catch (e) {} /* v2.0m-db: every fix feeds the predicted arrow (never dropped) */
       try { brkNoteMotion(state.speedMph, Date.now()); } catch (e) {} /* v72u */
       try { trkNote(pos.coords.latitude, pos.coords.longitude, Date.now()); } catch (e) {} /* v2.0m-s day map track */
       try { autoBrkTick(Date.now()); } catch (e) {} /* v74d */
