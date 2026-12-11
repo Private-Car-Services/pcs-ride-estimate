@@ -21714,7 +21714,6 @@
   if (typeof window !== "undefined") window.__pcsNavFix = { gate: navFixGate, snap: navSnapRoute, target: navFxTarget, note: navFxNote, state: function () { return nav.fx || null; }, why: function () { return nav.fxWhy; }, cfg: NAVFX, step: function () { return navFxStep(0); } }; /* test hook */
   function navGlideTo(pt) {
     if (!carMarker || !window.L) return;
-    if (navFxActive() && typeof requestAnimationFrame === "function" && !document.hidden) { if (glide.raf) { try { cancelAnimationFrame(glide.raf); } catch (e) {} } glide.raf = requestAnimationFrame(navFxStep); return; } /* v2.0m-cv: smooth carry-forward between fixes */
     var to = window.L.latLng(pt[0], pt[1]), cur = null;
     try { cur = carMarker.getLatLng(); } catch (e) {}
     if (glide.to && Math.abs(glide.to.lat - to.lat) < 1e-7 && Math.abs(glide.to.lng - to.lng) < 1e-7) return; /* same fix: keep gliding */
@@ -22173,7 +22172,6 @@
         state.folGps = { mph: c76.speed != null && isFinite(c76.speed) && c76.speed >= 0 ? c76.speed * 2.23694 : null,
           hdg: c76.heading != null && isFinite(c76.heading) && c76.speed != null && c76.speed > 0.8 ? c76.heading : null, at: now76, rawHdg: c76.heading != null && isFinite(c76.heading) ? +c76.heading : null, acc: c76.accuracy != null && isFinite(c76.accuracy) ? +c76.accuracy : null };
       } catch (e) {}
-      try { navFxNote(pos, navFxLine()); } catch (e) {} /* v2.0m-cv: arrow position gate + snap to the route */
       try { navNoteHeading(pos); } catch (e) {} /* v72u */
       try { brkNoteMotion(state.speedMph, Date.now()); } catch (e) {} /* v72u */
       try { trkNote(pos.coords.latitude, pos.coords.longitude, Date.now()); } catch (e) {} /* v2.0m-s day map track */
@@ -22291,7 +22289,7 @@
     if (!state.gpsWatch) {
       state.gpsWatch = navigator.geolocation.watchPosition(onGpsFix, function () {}, {
         enableHighAccuracy: true,
-        maximumAge: 0,
+        maximumAge: 1000,
         timeout: 15000
       });
     }
