@@ -4135,11 +4135,28 @@
     washRecordToday(from || "button");
     return now;
   }
+  function washBtnColor(st, now) { /* v2.0m-da (Matthew 12/11): time since the wash was logged: green under 24 h, yellow (amber, dark text) 24 to under 48 h,
+     red from 48 h on, and red when no wash is logged. Returns [background, text]. */
+    now = now || Date.now();
+    if (!st || st.src === "fresh" || !(Number(st.at) > 0)) return ["#b91c1c", "#fff"];
+    var age = now - Number(st.at);
+    if (age < 24 * 3600000) return ["#15803d", "#fff"];
+    if (age < 48 * 3600000) return ["#f5b400", "#1a1a1a"];
+    return ["#b91c1c", "#fff"];
+  }
+  function washDueText(st) { /* v2.0m-da (Matthew 12/11): second line inside the button. Whole hours left until the 72 h window ends (rounded to the nearest hour, so 70 h 59 m left reads 71); the last hour in
+     minutes; "Due now" only once the time has run out. A car with no wash logged shows its own countdown's real time left. */
+    var left = st ? Number(st.left) : 0;
+    if (!(left > 0)) return "Due now";
+    if (left < 3600000) { var mi = Math.min(59, Math.max(1, Math.ceil(left / 60000))); return "Due in " + mi + (mi === 1 ? " minute" : " minutes"); }
+    var h = Math.max(1, Math.round(left / 3600000));
+    return "Due in " + h + (h === 1 ? " hour" : " hours");
+  }
   function washHomeHtml() {
     if (ROLE !== "driver" || !signedIn()) return "";
     var st = washStatus();
-    return '<div id="wash-box" style="margin:10px 0 0"><button type="button" class="btn secondary" id="wash-done-btn" style="width:100%;min-height:48px">Car wash completed today</button>' +
-      '<p class="fine" id="wash-left" style="margin:6px 0 0;font-weight:700' + (st.due ? ";color:#b91c1c" : "") + '">' + esc(washLeftText(st)) + "</p></div>";
+    var wc = washBtnColor(st); /* v2.0m-da (Matthew 12/11): button color only; the 72 h login gate and the timer text are unchanged */
+    return '<div id="wash-box" style="margin:10px 0 0"><button type="button" class="btn secondary" id="wash-done-btn" style="width:100%;min-height:48px;background:' + wc[0] + ';color:' + wc[1] + ';border-color:' + wc[0] + '"><span style="display:block">Car wash complete</span><span id="wash-due" style="display:block;font-size:13px;font-weight:700;margin-top:2px">' + esc(washDueText(st)) + "</span></button></div>"; /* v2.0m-da: the separate line under the button moved inside it */
   }
   function washLoginTick() { /* true while the login car-wash question is up */
     if (!state.washLoginPending || ROLE !== "driver" || !signedIn()) return false;
@@ -4167,7 +4184,60 @@
     try { qRepaintAvail(); } catch (e2) {}
   }
   if (typeof document !== "undefined" && document.addEventListener && ROLE === "driver") document.addEventListener("click", washClick, true);
-  if (typeof window !== "undefined") window.__pcsWash = { status: washStatus, cands: washCands, done: washDoneNow, text: washLeftText, tick: washLoginTick, pending: function (v) { state.washLoginPending = !!v; }, html: washHomeHtml, key: washKey, per: function (v) { if (v) WASH_TIMER_PER = v; return WASH_TIMER_PER; } }; /* test hook */
+  /* v2.0m-da (Matthew 12/11): "if it gets down to the last hour, in the last minute, have it automatically log the driver out if the car wash is not
+     completed." When the 72 h countdown has run out (washStatus().due), run the existing log out (finishLogoutHook = the same finishDriverLogout a manual
+     Log out ends with), so the next login meets the existing 72 h car-wash question. On a ride (driverRideLocked): wait, and log out once the ride ends.
+     Checked every 30 s, on app open, and on resume (visible / pageshow / focus). Only this device's own session ends; no ride, payment or earnings write. */
+  var washExp = { started: false, busy: false, waitingRide: false, logouts: 0 };
+  function washExpiryCheck(why) {
+    if (ROLE !== "driver" || !signedIn() || washExp.busy) return false;
+    var st; try { st = washStatus(); } catch (e) { return false; }
+    if (!st.due) { washExp.waitingRide = false; return false; }
+    if (state.washLoginPending || document.getElementById("wash-login-ask")) return false; /* just logged in: the 72 h login question decides (Yes records the wash, No logs out) */
+    var ride = false; try { ride = !!driverRideLocked(); } catch (e) { ride = false; }
+    if (ride) { washExp.waitingRide = true; return false; }
+    washExp.waitingRide = false;
+    if (typeof finishLogoutHook !== "function" || finishLogoutHook === washExpNoHook) { setTimeout(function () { try { washExpiryCheck("retry"); } catch (e) {} }, 1000); return false; } /* log out not wired yet (before the first render): try again */
+    washExp.busy = true;
+    var wr = null; try { wr = washCloseShift(); } catch (e0) { wr = null; } /* v2.0m-da v3: close the open shift (no ending odometer yet) so the next log-in can fill it */
+    var fin = false, go = function () { if (fin) return; fin = true; try { finishLogoutHook(); washExp.logouts += 1; } catch (e) {} finally { washExp.busy = false; } };
+    if (wr && typeof wr.then === "function") { wr.then(go, go); setTimeout(go, 5000); } else go(); /* same wait as the Ending odometer save: sign out only after the save (max 5 s) */
+    return true;
+  }
+  function washCloseShift() { /* v2.0m-da v3 (Matthew 12/11): the auto log-out ends the open shift WITHOUT an ending odometer (same close as "skip" on the Ending odometer screen) and tags the row washLogout {at, startOdo, shiftStartedAt, trackedMiles, filledInMiles}.
+       The next log-in's opening odometer becomes this shift's ending odometer (washLogoutEndFill). Manual Log out never sets the tag. */
+    var row = todayMilesRow(); if (!row || !shiftOpen(row)) return null;
+    var now = Date.now(), info = currentShiftInfo();
+    closeOnlineSegment(row, now); row.shiftClosed = true; row.lastUpdate = now;
+    row.washLogout = { at: now, startOdo: Number(row.startOdometer), shiftStartedAt: Number(info.shiftStartedAt) || Number(row.startedAt) || now, trackedMiles: round2(info.trackedMiles), filledInMiles: round2(info.filledInMiles), day: milesDay() };
+    return persistMilesRow(row);
+  }
+  function washLogoutEndRec(row, odo) { /* the shift record for a shift the car wash auto log-out closed, ended by the next log-in's opening odometer; null when it does not apply */
+    var w = row && row.washLogout; odo = Number(odo);
+    if (!w || typeof w !== "object" || (row.endOdometer != null && row.endOdometer !== "") || !(Number(w.startOdo) >= 0) || !isFinite(odo) || odo < Number(w.startOdo)) return null;
+    return { key: String(Number(w.shiftStartedAt) || Number(row.startedAt) || Number(w.at)), rec: { startOdo: Number(w.startOdo), endOdo: odo, odoMiles: Math.round((odo - Number(w.startOdo)) * 10) / 10, trackedMiles: Number(w.trackedMiles) || 0, filledInMiles: Number(w.filledInMiles) || 0,
+      shiftStartedAt: Number(w.shiftStartedAt) || null, shiftEndedAt: Number(w.at) || null, day: w.day || "", washAutoLogout: true, endFromLogin: true } };
+  }
+  function washLogoutEndFillEarlier(odo) { /* an auto log-out from an earlier Chicago day (up to 3 days back): fill that day's row now */
+    try { var map = readMilesLocal() || {}, today = chicagoToday();
+      for (var i = 1; i <= 3; i += 1) { var d = addDaysYmd(today, -i), row = map[d], f = washLogoutEndRec(row, odo); if (!f) continue;
+        var sh = row.shifts && typeof row.shifts === "object" ? Object.assign({}, row.shifts) : {}; sh[f.key] = f.rec;
+        row.shifts = sh; row.endOdometer = Number(odo); row.washLogout = null; row.lastUpdate = Date.now(); persistMilesRow(row, d); return d; }
+    } catch (e) {}
+    return "";
+  }
+  var washExpNoHook = finishLogoutHook;
+  function washExpiryStart() {
+    if (washExp.started || ROLE !== "driver" || typeof document === "undefined") return;
+    washExp.started = true;
+    setTimeout(function () { try { washExpiryCheck("open"); } catch (e) {} }, 0);
+    setInterval(function () { try { washExpiryCheck("timer"); } catch (e) {} }, 30000);
+    var resume = function () { try { if (document.visibilityState !== "hidden") washExpiryCheck("resume"); } catch (e) {} };
+    try { document.addEventListener("visibilitychange", resume); } catch (e) {}
+    try { if (typeof window !== "undefined") { window.addEventListener("pageshow", resume); window.addEventListener("focus", resume); } } catch (e) {}
+  }
+  washExpiryStart();
+  if (typeof window !== "undefined") window.__pcsWash = { endRec: washLogoutEndRec, fillEarlier: washLogoutEndFillEarlier, logoutHook: function (f) { finishLogoutHook = f; }, rideLock: function (v) { rideLockTest = v; }, expiry: washExpiryCheck, expState: function () { return washExp; }, status: washStatus, cands: washCands, done: washDoneNow, text: washLeftText, tick: washLoginTick, pending: function (v) { state.washLoginPending = !!v; }, html: washHomeHtml, key: washKey, per: function (v) { if (v) WASH_TIMER_PER = v; return WASH_TIMER_PER; } }; /* test hook */
   function washAskHtml() {
     if (!qd.washAsk) return "";
     return '<div id="q-wash-ask" style="margin:8px 0;padding:10px;border:2px solid #2e7d32;border-radius:12px;background:#f1faf3"><div style="font-weight:800;font-size:17px;color:#0b3d23;margin-bottom:8px">Did you get your car washed today?</div>' +
@@ -19971,9 +20041,12 @@
           shiftStartAt: prev.rideAutoShift && Number(prev.shiftStartAt) > 0 && !shiftClosed(prev) ? Number(prev.shiftStartAt) : now /* r13b: shift began with the ride */
         };
         if (prev.endOdometer != null) row.priorEndOdometer = prev.endOdometer;
+        var washFill = washLogoutEndRec(prev, odo); /* v2.0m-da v3: this opening odometer also ends the shift the car wash auto log-out closed */
+        if (washFill) { row.priorEndOdometer = odo; row.washLogout = null; } else { try { washLogoutEndFillEarlier(odo); } catch (eWF) {} }
         /* v71m keep shifts: never drop earlier shifts / the day's first opening odometer on a same-day re-login. */
         var keptShifts = prev.shifts && typeof prev.shifts === "object" ? Object.assign({}, prev.shifts) : {};
-        if (prev.startOdometer != null && isFinite(Number(prev.startOdometer)) && shiftClosed(prev)) {
+        if (washFill) keptShifts[washFill.key] = washFill.rec;
+        else if (prev.startOdometer != null && isFinite(Number(prev.startOdometer)) && shiftClosed(prev)) {
           var hasPrev = Object.keys(keptShifts).some(function (k) { return keptShifts[k] && Number(keptShifts[k].startOdo) === Number(prev.startOdometer); });
           if (!hasPrev) {
             var pk = String(Number(prev.shiftStartAt) || Number(prev.startedAt) || (now - 1));
