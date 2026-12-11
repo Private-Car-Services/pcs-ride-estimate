@@ -12141,16 +12141,16 @@
       fol.mapBusy[k] = false;
       if (d === undefined) { folRedraw(); return; }
       var before = JSON.stringify(fol.map[k] || null);
-      fol.map[k] = d && FOL_TOKEN_RE.test(String(d.t || "")) ? { t: String(d.t), at: Number(d.at) || 0 } : { t: "" };
+      fol.map[k] = d && FOL_TOKEN_RE.test(String(d.t || "")) && !folIsDead(String(d.t)) ? { t: String(d.t), at: Number(d.at) || 0 } : { t: "" }; /* v2.0m-dk: a row that still names a dead copy is no link */
       if (fol.map[k].t && LINK_GROUP_RE.test(String(d.lk || ""))) fol.map[k].lk = String(d.lk); /* v2.0m-by2: a linked ride's shared token */
       if (d && FOL_TOKEN_RE.test(String(d.holderT || ""))) fol.map[k].holderT = String(d.holderT);
       if (d && FOL_TOKEN_RE.test(String(d.teenT || ""))) fol.map[k].teenT = String(d.teenT);
-      if (d && FOL_TOKEN_RE.test(String(d.shareT || ""))) fol.map[k].shareT = String(d.shareT); /* v2.0m-bz3 */
+      if (d && FOL_TOKEN_RE.test(String(d.shareT || "")) && !folIsDead(String(d.shareT))) fol.map[k].shareT = String(d.shareT); /* v2.0m-bz3 */
       fol.mapAt[k] = Date.now();
       if (JSON.stringify(fol.map[k]) !== before) folRedraw();
     }).catch(function () { fol.mapBusy[k] = false; fol.mapAt[k] = Date.now() - FOL_MAP_POLL_MS + 5000; });
   }
-  function folTokenFor(k) { var m = fol.map[k]; return m && m.t ? m.t : ""; }
+  function folTokenFor(k) { var m = fol.map[k]; return m && m.t && !folIsDead(m.t) ? m.t : ""; }
   /* a stable not-yet-used token per ride on this phone, so the text link is ready the moment the button is drawn */
   function folDraft(k) {
     var o = {}, now = Date.now();
@@ -12184,6 +12184,47 @@
       if (m.t === t || m.holderT === t || m.teenT === t) return FOL_TOKEN_RE.test(String(m.shareT || "")) ? m.shareT : "";
     }
     return "";
+  }
+  /* v2.0m-dk (Matthew 12/11, ride VT5KGQ): a link whose public copy was stopped / ended / wiped by someone else (God mode Stop or
+     Link ride, a sweep) stayed in this phone's memory. It kept writing to the dead copy (bringing a stopped link back to life) and
+     kept handing the old token out for Copy / Text my client until the next 30 s map read. Now the phone checks each live token's
+     status on every 4 s tick (before this phone writes to it); a token whose copy is ended / stopped / cancelled (or gone for over a
+     minute) is marked dead: never written, never handed out, and ignored when the map row still names it. Nothing new is made here:
+     the next Text my client / Head to pickup makes the fresh link. */
+  var FOL_DEAD_MS = 3500;
+  fol.deadAt = {}; fol.deadBusy = {};
+  function folIsDead(t) { if (!t) return false; var m = folMine()[t]; return !!(m && m.wiped); }
+  function folMarkDead(k, tok) {
+    folMineNote(tok, k, { wiped: true, endedAt: Date.now() });
+    if (fol.live) delete fol.live[tok];
+    if (fol.fast) delete fol.fast[tok];
+    folWrite(folNodeUrl(tok), "PATCH", { pos: null, eta: null, route: null }); /* same privacy rule as folWipe: no car point stays on an ended copy */
+    var m = fol.map[k];
+    if (m && m.t === tok) fol.map[k] = { t: "" };
+    else if (m && m.shareT === tok) { var c2 = Object.assign({}, m); delete c2.shareT; fol.map[k] = c2; }
+  }
+  function folStatusOf(tok) { /* the public copy's status word; undefined when it cannot be read (then nothing is assumed) */
+    return authFetch(databaseURL() + "/rides/" + FOL_HUB + "/" + tok + "/status.json").then(function (r) { return r.ok ? r.json() : undefined; }).catch(function () { return undefined; });
+  }
+  function folDeadCheck(c, now) {
+    var k = c && c.key, m = k && fol.map[k];
+    if (!m || !FOL_KEY_RE.test(k) || c.status === "completed" || c.status === "cancelled") return;
+    if (fol.deadBusy[k] || now - (fol.deadAt[k] || 0) < FOL_DEAD_MS || typeof fetch !== "function" || !syncOn()) return;
+    var toks = [];
+    [m.t, m.shareT].forEach(function (x) { if (FOL_TOKEN_RE.test(String(x || "")) && toks.indexOf(x) < 0 && !folIsDead(x)) toks.push(x); });
+    if (!toks.length) return;
+    fol.deadAt[k] = now; fol.deadBusy[k] = true;
+    Promise.all(toks.map(function (tok) { return folStatusOf(tok).then(function (v) { return { tok: tok, st: v }; }); })).then(function (rs) {
+      fol.deadBusy[k] = false;
+      var t = Date.now(), dead = false;
+      rs.forEach(function (x) {
+        if (x.st === undefined) return; /* could not read: assume nothing */
+        var mine = folMine()[x.tok], age = t - Number((mine && mine.at) || 0);
+        var gone = x.st == null && age > 60000, ended = x.st === "ended" || x.st === "stopped" || x.st === "cancelled";
+        if (gone || ended) { folMarkDead(k, x.tok); dead = true; }
+      });
+      if (dead) { fol.mapAt[k] = t; folRedraw(); }
+    }, function () { fol.deadBusy[k] = false; });
   }
   function folWriteShared(t, c, now, statusSnap) {
     var k = c && c.key, shareT = (k && folEnsureShareT(k)) || folShareTokFor(t);
@@ -12442,7 +12483,7 @@
   }
   /* ride k's live token, only when it was made for k's link state now: a shared (lk) token never serves an unlinked ride
      and a solo token never serves a linked one. Unlinked rides with solo rows: same as folTokenFor. */
-  function folLiveTok(k) { var m = fol.map[k]; return m && m.t && (m.lk || "") === folLkOf(k) ? m.t : ""; }
+  function folLiveTok(k) { var m = fol.map[k]; return m && m.t && !folIsDead(m.t) && (m.lk || "") === folLkOf(k) ? m.t : ""; }
   /* the live tracker token of the linked sibling ride (made for this same link group), so both rides text the SAME link */
   function folLinkTok(k) {
     var ks = folLinkKeys(k), g = folLkOf(k), i;
@@ -12472,8 +12513,14 @@
       if (snap.endedAt) p.endedAt = snap.endedAt;
       folWrite(folNodeUrl(t), "PATCH", p);
     } else {
-      folWrite(folNodeUrl(t), "PUT", snap);
-      if (shareT && shareT !== t) folWrite(folNodeUrl(shareT), "PUT", folCleanShared(Object.assign({}, c, { createdAt: m && m.at }), now));
+      var putAll = function () {
+        folWrite(folNodeUrl(t), "PUT", snap);
+        if (shareT && shareT !== t) folWrite(folNodeUrl(shareT), "PUT", folCleanShared(Object.assign({}, c, { createdAt: m && m.at }), now));
+      };
+      /* v2.0m-dk: a full write would bring a link someone else stopped back to life; read its status first (the ride's own final
+         write is not held back) */
+      if (done || !FOL_KEY_RE.test(c.key || "") || !syncOn() || typeof fetch !== "function") putAll();
+      else folStatusOf(t).then(function (st) { if (st === "ended" || st === "stopped" || st === "cancelled") folMarkDead(c.key, t); else putAll(); });
     }
   }
   function folRateRefresh() { /* v2.0m-bz3: read-only Worker average; the tracker never reads RDRRATES */
@@ -12494,6 +12541,7 @@
     var now = Date.now(), seen = {};
     folDriverCtxs().forEach(function (c) {
       folMapLoad(c.key, false);
+      try { folDeadCheck(c, now); } catch (e) {} /* v2.0m-dk: a link someone else stopped is never written or handed out again */
       var t = folLiveTok(c.key); /* v2.0m-by2: never a token made for another link state (shared after Unlink, solo after Link) */
       if (!t && c.linked && fol.mapAt[c.key] && fol.map[c.key]) { /* v2.0m-by: a linked ride with no link yet joins its sibling's tracker */
         var sib = folLinkTok(c.key);
