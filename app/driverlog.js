@@ -155,7 +155,9 @@
   /* v77.9 (Matthew 10/20): the car wash is a post-trip Yes/No question (removed from the pre-trip). Yes records today as the
      driver's last wash (per vehicle + per driver). The 3-day rule (block, God override) is unchanged. */
   var WASH_WARN = "Cars must be washed at least once every three days, or the account will not be able to go online.";
-  var WASHQ = { k: "carwash", label: "Did you get your car washed today?", type: "choice", opts: [{ label: "Yes", bad: false }, { label: "No", bad: true }], required: true, kinds: ["post"], washQ: true, noteOnly: true, noPhoto: true, noCamera: true, vehicle: true, block: true, maxAgeDays: 3 };
+  /* v2.0m-cx (Matthew 12/11): the car wash question is OFF the post-trip form (kinds: none = shown on no form). The wash is now the Home button "Car wash completed today" (app.js, 72 h timer).
+     The item stays defined so records already saved with it, God mode and the 3-day Available check read exactly as before. */
+  var WASHQ = { k: "carwash", label: "Did you get your car washed today?", type: "choice", opts: [{ label: "Yes", bad: false }, { label: "No", bad: true }], required: true, kinds: ["none"], washQ: true, noteOnly: true, noPhoto: true, noCamera: true, vehicle: true, block: true, maxAgeDays: 3 };
   function washLastText(v) { var t = parseMdy(v); if (t == null) return "not recorded yet"; var d = ymd(t + 3 * 3600000); return d.slice(5, 7) + "/" + d.slice(8, 10) + "/" + d.slice(0, 4); }
   function washWarnText(last) { return WASH_WARN + " Last car wash: " + washLastText(last) + "."; }
   var DVIR = [

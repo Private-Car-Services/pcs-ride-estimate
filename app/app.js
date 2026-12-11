@@ -3317,7 +3317,7 @@
   var SHIFT_STALE_MS = 18 * 3600000;
   var CARRY_KEY = "pcs-driver-fresh-login-v72w";
   function carriedLoginAt() { try { return Number(localStorage.getItem(CARRY_KEY)) || 0; } catch (e) { return 0; } }
-  function noteFreshLogin() { try { vehPickClear(); } catch (e) {} try { localStorage.setItem(CARRY_KEY, String(Date.now())); } catch (e) {} }
+  function noteFreshLogin() { try { state.washLoginPending = true; } catch (e0) {} try { vehPickClear(); } catch (e) {} try { localStorage.setItem(CARRY_KEY, String(Date.now())); } catch (e) {} }
   function clearFreshLogin() { try { vehPickClear(); } catch (e) {} try { localStorage.removeItem(CARRY_KEY); } catch (e) {} }
   function shiftLastActive(row) {
     var t = Math.max(Number(row && row.lastUpdate) || 0, Number(row && row.shiftStartAt) || 0, Number(row && row.startedAt) || 0);
@@ -4076,7 +4076,7 @@
     if (cw && (cw.maxAgeHours || cw.maxAgeDays) && vd.carwash && L.washState) { var ws = L.washState(vd.carwash, now, cw); /* v76d-pretrip: calendar days (America/Chicago), reminder first */
       if (ws && ws.block) out.push({ k: "carwash", label: cw.label, why: "more than " + ws.grace + " days since last wash" });
       else if (ws && (ws.remind || ws.overdue)) qd.washMsg = (ws.remind ? "Car wash reminder: last wash " + ws.last + ", please wash by " + ws.washBy + "." : "Car wash due: last wash " + ws.last + ". Please wash the car.") + (cw.block && ws.remind ? " Going online pauses starting " + ws.blockFrom + "." : ""); } /* v76g wording */
-    if (cw && cw.washQ && !vd.carwash && L.WASH_WARN) qd.washMsg = "Car wash: last wash not recorded yet. Answer \u201cDid you get your car washed today?\u201d on your post-trip. " + L.WASH_WARN; /* v77.9: never recorded = reminder only (existing drivers aren't locked out) */
+    if (cw && cw.washQ && !vd.carwash && L.WASH_WARN) qd.washMsg = "Car wash: last wash not recorded yet. Tap \u201cCar wash completed today\u201d on Home when it is washed. " + L.WASH_WARN; /* v77.9: never recorded = reminder only (existing drivers aren't locked out) */
     if (its.some(function (i) { return i.group === "Fluids" && i.block; })) { var days = Number(localStorage.getItem("pcs-dvir-fluids-days")) || 7, fd = L.fluidsDue(vd.fluids, now, days);
       if (fd.due && fd.why !== "weekend") qd.washMsg = (qd.washMsg ? qd.washMsg + " " : "") + "Fluids check due" + (fd.why === "never" ? " (not recorded yet)" : " (" + fd.days + " days)") + ": please check on your next pre-trip."; } /* hotfix-online (10/23): fluids are a reminder, never a block (a wiped phone read as "never checked" and locked drivers out) */
     var av = dlDvirRec(dlToday(), "avail"); /* God already cleared these exact blocks today */
@@ -4085,14 +4085,89 @@
   }
   /* v77.9 (Matthew 10/20): "Did you get your car washed today?" on the blocked screen. Yes = today's wash (same writes as the
      post-trip: per vehicle rides/DVIRVEH/{plate} + rides/DRVRHSLG/{driver}/lastWash) and goes straight back to going online. */
-  function washRecordToday() {
-    var t = dlToday(), mdy = t.slice(5, 7) + "/" + t.slice(8, 10) + "/" + t.slice(0, 4), acc = readDriverAccount() || {}, pl = dlPlate() || "car", now = Date.now();
-    try { var vm = JSON.parse(localStorage.getItem("pcs-dvir-veh") || "{}") || {}; vm[pl] = Object.assign({}, vm[pl] || ((hosReadHist().veh || {})[pl]) || {}, { carwash: mdy, updatedAt: now, driver: driverPresenceId(), vehicle: [acc.carYear, acc.carMake, acc.carModel].filter(Boolean).join(" ") }); localStorage.setItem("pcs-dvir-veh", JSON.stringify(vm));
-      var lw = { date: mdy, at: now, plate: dlPlate(), from: "blocked-screen" }; localStorage.setItem("pcs-last-wash", JSON.stringify(lw));
+  function washRecordToday(from) {
+    var t = dlToday(), mdy = t.slice(5, 7) + "/" + t.slice(8, 10) + "/" + t.slice(0, 4), acc = readDriverAccount() || {}, pl = dlPlate() || normalizePlate(acc.carPlate || "") || "car", now = Date.now();
+    try { var vm = JSON.parse(localStorage.getItem("pcs-dvir-veh") || "{}") || {}; vm[pl] = Object.assign({}, vm[pl] || ((hosReadHist().veh || {})[pl]) || {}, { carwash: mdy, carwashAt: now, updatedAt: now, driver: driverPresenceId(), vehicle: [acc.carYear, acc.carMake, acc.carModel].filter(Boolean).join(" ") }); localStorage.setItem("pcs-dvir-veh", JSON.stringify(vm));
+      var lw = { date: mdy, at: now, plate: dlPlate() || normalizePlate(acc.carPlate || ""), from: from || "blocked-screen" }; localStorage.setItem("pcs-last-wash", JSON.stringify(lw));
       if (syncOn()) { authFetch(databaseURL() + "/rides/DVIRVEH/" + encodeURIComponent(pl) + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(vm[pl]) }).catch(function () {});
         authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/lastWash.json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lw) }).catch(function () {}); } } catch (e) {}
     return mdy;
   }
+  /* v2.0m-cx (Matthew 12/11): car wash = a "Car wash completed today" button on Home (by Your status). Pressing it records the time and starts a
+     72 h countdown for that CAR (plate). Past 72 h, a login asks "Did you complete a car wash?" right after the credentials, before anything else:
+     No = log out again with "You cannot log in without a car wash being completed."; Yes = records the wash now, then the usual vehicle pick,
+     pre-trip and login. The post-trip inspection no longer asks the car-wash question (driverlog.js). Same writes as the blocked-screen Yes
+     (rides/DVIRVEH/{plate} carwash + carwashAt, rides/DRVRHSLG/{driver}/lastWash); the exact time also stays on the device (pcs-wash72).
+     Seed for a car with no button press yet = the newest record already on file for it: this device's last-wash, a post-trip inspection's
+     car-wash Yes (washedAt) for that plate, or the vehicle's saved wash date/time (end of that day). None on file = the timer starts now
+     (nobody is locked out by this update). WASH_TIMER_PER = "driver" makes it per driver instead of per car. */
+  var WASH_HOURS = 72, WASH_TIMER_PER = "car";
+  function washPlate() { var pl = ""; try { pl = dlPlate() || normalizePlate((readDriverAccount() || {}).carPlate || ""); } catch (e) { pl = ""; } return pl || "car"; }
+  function washKey() { return WASH_TIMER_PER === "driver" ? "d:" + driverPresenceId() : "c:" + washPlate(); }
+  function washEndOfDay(mdy) { var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(mdy || "").trim()); if (!m) return 0; return Date.UTC(+m[3], +m[1] - 1, +m[2] + 1, 6, 0, 0) - 1000; } /* Chicago (CST) midnight, minus 1 s */
+  function washCands() { /* [{at, src}] real records only (no seed) */
+    var per = WASH_TIMER_PER === "driver", pl = washPlate(), out = [], ok = function (p) { return per || !p || !pl || pl === "car" || samePlate(p, pl); };
+    try { var w = (JSON.parse(localStorage.getItem("pcs-wash72") || "{}") || {})[washKey()]; if (w && Number(w.at) > 0 && !w.seeded) out.push({ at: Number(w.at), src: "button" }); } catch (e) {}
+    try { var lw = JSON.parse(localStorage.getItem("pcs-last-wash") || "null"); if (lw && Number(lw.at) > 0 && ok(lw.plate)) out.push({ at: Number(lw.at), src: "last-wash" }); } catch (e) {}
+    try { [dlRec("dvir"), hosReadHist().dvir || {}].forEach(function (m) { Object.keys(m || {}).forEach(function (d) { var o = m[d] || {}, c = [o.post]; Object.keys(o.earlier || {}).forEach(function (ek) { if (/^post-/.test(ek)) c.push(o.earlier[ek]); });
+      c.forEach(function (r) { var x = r && r.items && r.items.carwash; if (x && !x.bad && Number(x.washedAt) > 0 && ok(r.plate)) out.push({ at: Number(x.washedAt), src: "post-trip" }); }); }); }); } catch (e2) {}
+    if (!per) try { var v = (JSON.parse(localStorage.getItem("pcs-dvir-veh") || "{}") || {})[pl] || ((hosReadHist().veh || {})[pl]) || {}; if (Number(v.carwashAt) > 0) out.push({ at: Number(v.carwashAt), src: "vehicle" }); else if (v.carwash && washEndOfDay(v.carwash)) out.push({ at: washEndOfDay(v.carwash), src: "vehicle-date" }); } catch (e3) {}
+    return out.filter(function (c) { return c.at > 0 && c.at <= Date.now() + 600000; });
+  }
+  function washStatus(now) {
+    now = now || Date.now();
+    var c = washCands(), at = 0, src = "";
+    c.forEach(function (x) { if (x.at > at) { at = x.at; src = x.src; } });
+    if (!at) { /* nothing on file: this car's timer starts now (kept so it does not restart each time) */
+      try { var all = JSON.parse(localStorage.getItem("pcs-wash72") || "{}") || {}, k = washKey(); if (!all[k] || !(Number(all[k].at) > 0)) { all[k] = { at: now, seeded: true }; localStorage.setItem("pcs-wash72", JSON.stringify(all)); } at = Number(all[k].at); src = "fresh"; } catch (e) { at = now; src = "fresh"; }
+    }
+    var left = at + WASH_HOURS * 3600000 - now;
+    return { at: at, src: src, left: left, due: left <= 0, key: washKey() };
+  }
+  function washLeftText(st) {
+    if (st.due) return "Car wash overdue. Wash the car, then tap the button.";
+    var m = Math.ceil(st.left / 60000), h = Math.floor(m / 60);
+    return "Car wash: " + h + " h " + ("0" + (m % 60)).slice(-2) + " m left";
+  }
+  function washDoneNow(from) {
+    var now = Date.now();
+    try { var all = JSON.parse(localStorage.getItem("pcs-wash72") || "{}") || {}; all[washKey()] = { at: now, driver: driverPresenceId(), plate: washPlate(), from: from || "button" }; localStorage.setItem("pcs-wash72", JSON.stringify(all)); } catch (e) {}
+    washRecordToday(from || "button");
+    return now;
+  }
+  function washHomeHtml() {
+    if (ROLE !== "driver" || !signedIn()) return "";
+    var st = washStatus();
+    return '<div id="wash-box" style="margin:10px 0 0"><button type="button" class="btn secondary" id="wash-done-btn" style="width:100%;min-height:48px">Car wash completed today</button>' +
+      '<p class="fine" id="wash-left" style="margin:6px 0 0;font-weight:700' + (st.due ? ";color:#b91c1c" : "") + '">' + esc(washLeftText(st)) + "</p></div>";
+  }
+  function washLoginTick() { /* true while the login car-wash question is up */
+    if (!state.washLoginPending || ROLE !== "driver" || !signedIn()) return false;
+    var st = washStatus();
+    if (!st.due) { state.washLoginPending = false; return false; }
+    if (document.getElementById("wash-login-ask")) return true;
+    var m = document.createElement("div"); m.id = "wash-login-ask"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true");
+    m.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:20px";
+    m.innerHTML = '<div style="background:#fff;color:#111;border-radius:12px;padding:18px;max-width:340px;width:100%;text-align:center;font-size:17px"><p id="wash-login-q" style="margin:0 0 14px;font-weight:700">Did you complete a car wash?</p>' +
+      '<div style="display:flex;gap:10px"><button type="button" id="wash-login-no" class="btn pcs-light-btn" style="flex:1;margin:0">No</button><button type="button" id="wash-login-yes" class="btn" style="flex:1;margin:0">Yes</button></div></div>';
+    document.body.appendChild(m);
+    m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
+      m.remove(); state.washLoginPending = false;
+      if (b.id === "wash-login-yes") { washDoneNow("login"); try { render(); } catch (e1) {} try { maybeOpenPreTripGate(); } catch (e2) {} return; }
+      try { finishLogoutHook(); } catch (e3) {} /* the existing log out */
+      state.loginError = "You cannot log in without a car wash being completed."; try { render(); } catch (e4) {} });
+    return true;
+  }
+  function washClick(e) {
+    if (ROLE !== "driver" || !e || !e.target || !e.target.closest) return;
+    var b = e.target.closest("#wash-done-btn"); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    washDoneNow("button");
+    var l = document.getElementById("wash-left"); if (l) l.textContent = washLeftText(washStatus());
+    try { qRepaintAvail(); } catch (e2) {}
+  }
+  if (typeof document !== "undefined" && document.addEventListener && ROLE === "driver") document.addEventListener("click", washClick, true);
+  if (typeof window !== "undefined") window.__pcsWash = { status: washStatus, cands: washCands, done: washDoneNow, text: washLeftText, tick: washLoginTick, pending: function (v) { state.washLoginPending = !!v; }, html: washHomeHtml, key: washKey, per: function (v) { if (v) WASH_TIMER_PER = v; return WASH_TIMER_PER; } }; /* test hook */
   function washAskHtml() {
     if (!qd.washAsk) return "";
     return '<div id="q-wash-ask" style="margin:8px 0;padding:10px;border:2px solid #2e7d32;border-radius:12px;background:#f1faf3"><div style="font-weight:800;font-size:17px;color:#0b3d23;margin-bottom:8px">Did you get your car washed today?</div>' +
@@ -4188,18 +4263,47 @@
   if (typeof window !== "undefined" && ROLE === "driver") setInterval(function () { forceLogoutCheck(); }, 20000);
   /* v74b (Matthew): Offline asks "Are you logging out for the day?" Yes -> post-trip inspection -> ending odometer -> log out. No -> just Offline. */
   function goOfflineNow() { qSetOffline(true); /* v74c: Break -> Offline keeps the same break interval running (qSetOffline clears Break status) */ }
+  /* v2.0m-cx (Matthew 12/11): "Yes, done for today" is now "Log out". It asks "Would you like to do your post-trip inspection now?".
+     Yes = the existing post-trip inspection (its odometer ends the shift, then the existing log out). No = the existing Ending odometer
+     screen (Save and log out), then the existing log out; with no open shift there is nothing to enter and it logs out. The inspection
+     is not forced on the No path (Matthew's call). Switches: OFFLINE_LOGOUT_ASKS_POST = false puts back "Yes, done for today" going
+     straight to the inspection; OFFLINE_SHOW_PAUSE = false hides "I'm taking a pause". */
+  var OFFLINE_LOGOUT_ASKS_POST = true, OFFLINE_SHOW_PAUSE = true;
   function offlineAsk() {
     if (driverRideLocked()) { qd.brkMsg = RIDE_LOCK_MSG; try { render(); } catch (e) {} return; } /* r13 */
     var old = document.getElementById("q-off-ask"); if (old) old.remove();
     var m = document.createElement("div"); m.id = "q-off-ask"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true");
     m.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px";
-    m.innerHTML = '<div style="background:#fff;color:#111;border-radius:12px;padding:18px;max-width:340px;width:100%;text-align:center;font-size:17px"><p style="margin:0 0 14px;font-weight:700">Are you finished for today?</p>' +
-      '<div style="display:flex;gap:10px"><button type="button" id="q-off-no" class="btn pcs-light-btn" style="flex:1;margin:0">I\u2019m taking a pause</button><button type="button" id="q-off-yes" class="btn" style="flex:1;margin:0">Yes, done for today</button></div></div>';
+    m.innerHTML = '<div id="q-off-box" style="background:#fff;color:#111;border-radius:12px;padding:18px;max-width:340px;width:100%;text-align:center;font-size:17px"><p style="margin:0 0 14px;font-weight:700">Are you finished for today?</p>' +
+      '<div style="display:flex;gap:10px">' + (OFFLINE_SHOW_PAUSE ? '<button type="button" id="q-off-no" class="btn pcs-light-btn" style="flex:1;margin:0">I\u2019m taking a pause</button>' : "") +
+      '<button type="button" id="q-off-yes" class="btn" style="flex:1;margin:0">' + (OFFLINE_LOGOUT_ASKS_POST ? "Log out" : "Yes, done for today") + "</button></div></div>";
     document.body.appendChild(m);
-    m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return; m.remove();
+    m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
+      m.remove();
       if (b.id === "q-off-no") { goOfflineNow(); return; } /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
+      if (OFFLINE_LOGOUT_ASKS_POST) { offlinePostAsk(); return; }
       goOfflineNow(); endOfDay(); });
   }
+  function offlinePostAsk() {
+    var m = document.createElement("div"); m.id = "q-off-ask"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true");
+    m.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px";
+    m.innerHTML = '<div id="q-off-box" style="background:#fff;color:#111;border-radius:12px;padding:18px;max-width:340px;width:100%;text-align:center;font-size:17px"><p id="q-off-ask-post" style="margin:0 0 14px;font-weight:700">Would you like to do your post-trip inspection now?</p>' +
+      '<div style="display:flex;gap:10px"><button type="button" id="q-off-ask-post-no" class="btn pcs-light-btn" style="flex:1;margin:0">No</button><button type="button" id="q-off-ask-post-yes" class="btn" style="flex:1;margin:0">Yes</button></div></div>';
+    document.body.appendChild(m);
+    m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
+      if (b.id === "q-off-ask-post-yes") { m.remove(); goOfflineNow(); endOfDay(); return; }
+      if (b.id === "q-off-ask-post-no") { m.remove(); goOfflineNow(); offlineLogoutOdo(); } });
+  }
+  /* No: the existing Ending odometer screen ("Save and log out": miles-end-form -> persistMilesRow -> finishDriverLogout). No open shift = log out now. */
+  function offlineLogoutOdo() {
+    var o = document.getElementById("dl-overlay"); if (o) o.remove();
+    try { nativeGpsStop("logout-start"); } catch (e) {}
+    if (ROLE !== "driver" || !signedIn()) { finishLogoutHook(); return; }
+    if (!state.milesNeedStart && (todayMilesRow() || readShift())) {
+      clearDriverPresence(); state.milesEndPrompt = true; state.milesEndFromDvir = false; state.milesEndDraft = ""; state.milesEndError = ""; state.milesEndWarnedFor = ""; state.milesEndSaving = false; state.hubOpen = false; render(); return; }
+    finishLogoutHook();
+  }
+  if (typeof window !== "undefined") window.__pcsOffAsk = { ask: offlineAsk, odo: offlineLogoutOdo, flags: function (v) { if (v) { if ("post" in v) OFFLINE_LOGOUT_ASKS_POST = !!v.post; if ("pause" in v) OFFLINE_SHOW_PAUSE = !!v.pause; } return { post: OFFLINE_LOGOUT_ASKS_POST, pause: OFFLINE_SHOW_PAUSE }; } }; /* test hook */
   function endOfDay() { driverLogoutStart(); }
   function endOfDayOld() {
     var r = dlDvirRec(dlToday(), "post");
@@ -4305,6 +4409,7 @@
   }
   /* login / new day: open the pre-trip first instead of a separate opening-odometer prompt */
   function maybeOpenPreTripGate() {
+    try { if (washLoginTick()) return; } catch (e) {} /* v2.0m-cx: the login car-wash question comes first */
     if (!state.loginGate || ROLE !== "driver" || !signedIn() || !state.milesNeedStart || state.preGateOpenedAt || state.logoutAfterPost) return; /* v76h: Log out always gets the POST-trip, never the login pre-trip */
     try { if (driverMidRide() || meterActive() || document.getElementById("dl-overlay")) return; } catch (e) { return; }
     if (!vehPickRead()) { vehPickOpen(); return; } /* v2.0i: confirm the vehicle FIRST; the gate re-runs after the pick */
@@ -10180,6 +10285,101 @@
     slot = slot.replace(" \u2013 paid", " \u00b7 Paid").replace(" \u2013 unpaid", " \u00b7 Unpaid");
     return '<span class="pcs-fs-inv" id="sched-fs-inv">' + slot + "</span>";
   }
+  /* v2.0m-cx (Matthew 12/11): on the driver's phone / iPad, "Pay invoice" in the nav map bar (and on ride cards) opens the same
+     scan-to-pay QR screen as a metered ride instead of the Square pay page. The QR encodes the invoice's own Square pay page, the
+     exact link the "Pay invoice" text already carried (Worker /driver/invoice or the synced sqInvoice public_url, Square https only).
+     Nothing is created or written: no Square call, no link made. The amount is shown only when the app holds the invoice's own whole
+     total; a split invoice (Trip 1 of 2 / 2 of 2) shows the sum of all its legs when every leg is on the board (the pay page bills the
+     whole invoice, each card holds one leg), else no amount. Paid status is read from the same state the bar already uses (verInv / sqInvoice), so the bar and this screen
+     flip together. View receipt links are unchanged. Customer app: unchanged (plain link). */
+  var INV_QR_ON = true; /* false = the old plain link on the driver app too */
+  var invQr = { url: "", no: "", timer: 0 };
+  function invQrRides(no) {
+    var out = [], list = state.scheduledRides || [], i;
+    for (i = 0; i < list.length; i += 1) { var r = list[i]; if (r && invNorm(rideInvoiceNoFrom(r, null)) === invNorm(no)) out.push(r); }
+    return out;
+  }
+  function invQrAmountCents(no) { /* pure-ish (tested): the invoice's own whole total, else null (blank stays blank) */
+    var rides = invQrRides(no), best = null, i, legs = {}, of = 0, legSum = 0;
+    for (i = 0; i < rides.length; i += 1) {
+      var q = rides[i].sqInvoice && typeof rides[i].sqInvoice === "object" ? rides[i].sqInvoice : null, m = q ? sqMoneyOf(q) : null;
+      if (!m || m.totalCents == null) return null;
+      if (m.subtotalCents != null && m.taxCents != null && m.subtotalCents + m.taxCents !== m.totalCents) return null;
+      if (m.split) { /* Trip n of N: the pay page bills the whole invoice = every leg; known only when all N legs are on the board */
+        var lg = q.leg && typeof q.leg === "object" ? q.leg : null, n = lg ? Math.round(Number(lg.n)) : 0, o = lg ? Math.round(Number(lg.of)) : 0;
+        if (!(n >= 1 && o >= 2) || (of && of !== o) || (legs[n] != null && legs[n] !== m.totalCents)) return null;
+        of = o; legs[n] = m.totalCents; continue;
+      }
+      if (of) return null;
+      if (best != null && best !== m.totalCents) return null;
+      best = m.totalCents;
+    }
+    if (!of) return best;
+    if (best != null) return null;
+    for (i = 1; i <= of; i += 1) { if (legs[i] == null) return null; legSum += legs[i]; }
+    return legSum;
+  }
+  function invQrPaid(no) { /* same sources the bar uses to say Paid */
+    var rides = invQrRides(no), i;
+    for (i = 0; i < rides.length; i += 1) {
+      var r = rides[i], w = "", sh = null;
+      try { w = ridePayWord(r, null); } catch (e) { w = ""; }
+      try { sh = r.id && typeof verInv !== "undefined" ? invoiceShareFromWorker(verInv[r.id]) : null; } catch (e2) { sh = null; }
+      if (w === "paid" || (sh && sh.pay === "paid")) return { paid: true, receipt: sh && sh.pay === "paid" ? sh.url : "" };
+    }
+    return { paid: false, receipt: "" };
+  }
+  function invQrClose() {
+    if (invQr.timer) { clearInterval(invQr.timer); invQr.timer = 0; }
+    var o = document.getElementById("inv-qr-modal"); if (o) o.remove();
+    invQr.url = ""; invQr.no = "";
+    document.removeEventListener("keydown", invQrKey, true);
+  }
+  function invQrKey(e) { if (e && e.key === "Escape") invQrClose(); }
+  function invQrDraw() {
+    var o = document.getElementById("inv-qr-modal"); if (!o || !invQr.url) return;
+    var no = invQr.no, cents = invQrAmountCents(no), pd = invQrPaid(no);
+    var qr = ""; try { qr = meterQrSvg(invQr.url, "QR code: pay invoice " + no); } catch (e) { qr = ""; }
+    var box = o.querySelector("#inv-qr-card"); if (!box) return;
+    var html = '<p class="tag">Private Car Services \u00b7 ' + (pd.paid ? "paid" : "scan to pay") + "</p>" +
+      '<p class="meter-sub" id="inv-qr-no" style="margin:0 0 6px">Invoice #' + esc(no) + "</p>" +
+      (cents != null ? '<p class="meter-fare" id="inv-qr-amount" style="font-size:40px">' + money(cents) + "</p>" : "") +
+      (pd.paid ? '<p class="meter-paid" id="inv-qr-paid" style="font-size:28px;font-weight:800;color:#8fd0a8;margin:10px 0">Paid \u2713</p>' +
+          (pd.receipt ? '<p class="fine"><a id="inv-qr-receipt" href="' + esc(pd.receipt) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "")
+        : (qr ? '<div class="meter-qr" id="meter-qr">' + qr + "</div>" : '<p class="fine" id="inv-qr-missing">The QR code can\u2019t be drawn right now.</p><p class="fine"><a id="inv-qr-open" href="' + esc(invQr.url) + '" target="_blank" rel="noopener" style="color:#f0d48a">Open the pay page</a></p>') +
+          '<p class="fine">Point your phone camera at the code.' + (cents == null ? " The pay page shows the invoice total." : "") + " Tip is optional on the next screen.</p>" +
+          '<p class="lede" id="inv-qr-status">Waiting for payment\u2026</p>') +
+      '<button class="btn ghost" type="button" id="inv-qr-close">' + (pd.paid ? "Done" : "Close") + "</button>";
+    if (box.getAttribute("data-sig") === html) return;
+    box.setAttribute("data-sig", html); box.innerHTML = html;
+    var c = box.querySelector("#inv-qr-close"); if (c) c.addEventListener("click", invQrClose);
+  }
+  function invQrOpen(url, no) {
+    invQrClose();
+    invQr.url = url; invQr.no = String(no || "");
+    try { ensureMeterStyle(); } catch (e) {}
+    var o = document.createElement("div"); o.id = "inv-qr-modal"; o.setAttribute("role", "dialog"); o.setAttribute("aria-modal", "true"); o.setAttribute("aria-label", "Scan to pay invoice");
+    o.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto";
+    o.innerHTML = '<div class="card" id="inv-qr-card" style="text-align:center;max-width:420px;width:100%;margin:0"></div>';
+    o.addEventListener("click", function (e) { if (e.target === o) invQrClose(); });
+    document.body.appendChild(o);
+    document.addEventListener("keydown", invQrKey, true);
+    invQrDraw();
+    meterLoadQr().then(function () { invQrDraw(); });
+    invQr.timer = setInterval(function () { if (!document.getElementById("inv-qr-modal")) { invQrClose(); return; } invQrDraw(); }, 1500);
+  }
+  function invQrClick(e) {
+    if (!INV_QR_ON || ROLE !== "driver" || !e || !e.target || !e.target.closest) return;
+    var a = e.target.closest("a#sched-inv-link"); if (!a || String(a.textContent || "").trim() !== "Pay invoice") return;
+    var url = rideSquareHttps(a.getAttribute("href") || ""); if (!url) return; /* no real Square link: leave the link alone */
+    var host = a.closest ? a.closest("#sched-fs-inv, .pcs-fs-inv, #pcs-question-slot, .sched-bill-host, #rfs-bar, #sched-fs-bottom") : null;
+    var txt = String((host || a.parentNode || {}).textContent || ""), m = /Invoice\s+#\s*(\d{1,20})/.exec(txt);
+    if (!m) return;
+    e.preventDefault(); e.stopPropagation();
+    invQrOpen(url, m[1]);
+  }
+  if (typeof document !== "undefined" && document.addEventListener && ROLE === "driver") document.addEventListener("click", invQrClick, true);
+  if (typeof window !== "undefined") window.__pcsInvQr = { amount: invQrAmountCents, paid: invQrPaid, open: invQrOpen, close: invQrClose, click: invQrClick, on: function () { return INV_QR_ON; } }; /* test hook */
   /* A live Square read, not a saved prepaid flag. Paid uses the completed payment receipt. Unpaid uses the invoice pay page.
      A pay-page URL is never treated as a receipt. Partial, refund, or no URL returns no link. */
   function squareInvoiceLink(live) {
@@ -19631,6 +19831,7 @@
       });
     }
     finishLogoutHook = finishDriverLogout;
+    try { washLoginTick(); } catch (eW) {} /* v2.0m-cx */
     function finishDriverLogout() {
       try { nativeGpsStop("logout"); } catch (e) {} 
       stopOpenRideAlert();
@@ -22836,6 +23037,7 @@
         : (busy
           ? "New PCS rides still come to you. Take them after this drop-off." /* v2.0m-s: never "paused" */
           : "Slide to On a ride whenever you are carrying a passenger, so riders can join the queue instead.")) + "</p>" +
+      washHomeHtml() + /* v2.0m-cx */
       (qd.pubErr ? '<p class="error" id="q-pub-err">' + esc(qd.pubErr) + "</p>" : "") +
       '<div id="q-driver-queue-host">' + qDriverQueueInner() + "</div>" +
       "</div>"
