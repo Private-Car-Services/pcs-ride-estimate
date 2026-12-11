@@ -21353,129 +21353,8 @@
     navFollowPan(ll);
     if (k < 1) glide.raf = requestAnimationFrame(glideStep);
   }
-  /* v2.0m-cv (Matthew 12/10, I-45 at 75 mph: "the map keeps glitching out, showing my icon on different roads other than the one that
-     I'm on" and "the refresh rate is about once per second instead of instantaneous"). Cause 1: the arrow was drawn at the raw
-     phone fix of ANY quality and age (stale or out-of-order getCurrentPosition fixes, weak fixes) and then glided 1 s behind it
-     (GLIDE_MS), about 33 m behind at 75 mph = the next ramp or frontage road. Cause 2: it only moved when a new fix arrived (~1 per second).
-     Fix (DISPLAY ONLY; state.hereLat/hereLng, the meter, off-route and turn logic still get every fix as before):
-       1. navFixGate: ignore a fix for the arrow if it is older than one already shown, older than 4 s, weaker than 40 m (unless GPS
-          has been silent 10 s), or an impossible jump (> 70 m/s) (a 3rd one in a row is accepted: the old one was the bad one).
-       2. navSnapRoute: when the road route is known, put the arrow ON the route only if the fix is within min(25 m, max(accuracy, 12 m))
-          of it AND the direction of travel agrees with that stretch of the route (35 deg) AND the spot is where the car can be
-          (continuity: not behind the last snapped spot, not further ahead than the car could have driven). Otherwise the raw fix.
-       3. navFxTarget: between fixes the arrow is carried forward at the phone's speed along the route (or straight ahead in the
-          direction of travel), from the fix's own time, max 2.5 s; every animation frame it eases to that spot (about 0.12 s),
-          so it moves smoothly and a new fix corrects it without a jump. */
-  var NAVFX = { MAX_ACC: 40, SNAP_M: 25, SNAP_MIN_M: 12, SNAP_DEG: 35, SNAP_MIN_MPS: 4, EXTRAP_MS: 2500, JUMP_MPS: 70, STALE_MS: 4000, QUIET_MS: 10000, EASE_MS: 120 };
-  function navFxMeters(a, b) { var k = Math.cos(a.lat * Math.PI / 180); var dx = (b.lng - a.lng) * 111320 * k, dy = (b.lat - a.lat) * 111320; return Math.sqrt(dx * dx + dy * dy); }
-  function navFxBrg(a, b) { var k = Math.cos(a.lat * Math.PI / 180); return (Math.atan2((b.lng - a.lng) * k, b.lat - a.lat) * 180 / Math.PI + 360) % 360; }
-  function navFxAng(x, y) { return Math.abs((((x - y) % 360) + 540) % 360 - 180); }
-  /* pure: st = { ts, pt, jumps }; fix = { lat, lng, t, accuracy }; returns { ok, why } and (when ok) updates st */
-  function navFixGate(st, fix, now) {
-    var ts = Number(fix.t); if (!isFinite(ts) || ts <= 0 || ts > now + 2000) ts = now;
-    var acc = fix.accuracy != null && isFinite(fix.accuracy) ? +fix.accuracy : null;
-    if (st.ts && ts <= st.ts) return { ok: false, why: "old" };
-    if (now - ts > NAVFX.STALE_MS) return { ok: false, why: "stale" };
-    var quiet = !st.ts || ts - st.ts > NAVFX.QUIET_MS;
-    if (acc != null && acc > NAVFX.MAX_ACC && !quiet) return { ok: false, why: "weak" };
-    if (st.pt && !quiet) {
-      var mps = navFxMeters(st.pt, fix) / Math.max(0.2, (ts - st.ts) / 1000);
-      if (mps > NAVFX.JUMP_MPS && (st.jumps || 0) < 2) { st.jumps = (st.jumps || 0) + 1; return { ok: false, why: "jump" }; }
-    }
-    st.jumps = 0; st.ts = ts; st.pt = { lat: +fix.lat, lng: +fix.lng };
-    return { ok: true, ts: ts };
-  }
-  var navFxCum = { line: null, cum: null };
-  function navFxCumFor(line) {
-    if (navFxCum.line === line && navFxCum.cum) return navFxCum.cum;
-    var cum = [0], i, k = Math.cos(line[0][0] * Math.PI / 180);
-    for (i = 1; i < line.length; i += 1) { var dx = (line[i][1] - line[i - 1][1]) * 111320 * k, dy = (line[i][0] - line[i - 1][0]) * 111320; cum.push(cum[i - 1] + Math.sqrt(dx * dx + dy * dy)); }
-    navFxCum = { line: line, cum: cum };
-    return cum;
-  }
-  /* pure: best spot ON the route for a fix, or null (no snap). opt = { acc, hdg, mps, prevM, dtMs } ; m = meters from the start of the line */
-  function navSnapRoute(line, pt, opt) {
-    if (!line || line.length < 2 || !pt || opt.hdg == null || !(opt.mps >= NAVFX.SNAP_MIN_MPS)) return null;
-    var lim = Math.min(NAVFX.SNAP_M, Math.max(opt.acc != null ? opt.acc : 0, NAVFX.SNAP_MIN_M));
-    var cum = navFxCumFor(line), k = Math.cos(pt.lat * Math.PI / 180), best = null, i;
-    var lo = -Infinity, hi = Infinity;
-    if (opt.prevM != null && opt.dtMs != null && opt.dtMs < 15000) { lo = opt.prevM - 40; hi = opt.prevM + Math.max(250, opt.mps * (opt.dtMs / 1000) * 1.5 + 100); }
-    for (i = 1; i < line.length; i += 1) {
-      if (cum[i] < lo || cum[i - 1] > hi) continue;
-      var ax = (line[i - 1][1] - pt.lng) * 111320 * k, ay = (line[i - 1][0] - pt.lat) * 111320;
-      var bx = (line[i][1] - pt.lng) * 111320 * k, by = (line[i][0] - pt.lat) * 111320;
-      var dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy; if (L < 0.01) continue;
-      var t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)), px = ax + t * dx, py = ay + t * dy, d = Math.sqrt(px * px + py * py);
-      if (d > lim || (best && d >= best.d)) continue;
-      var brg = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
-      if (navFxAng(brg, opt.hdg) > NAVFX.SNAP_DEG) continue;
-      var m = cum[i - 1] + t * Math.sqrt(L);
-      if (m < lo || m > hi) continue;
-      best = { d: d, m: m, lat: pt.lat + py / 111320, lng: pt.lng + px / (111320 * k), brg: brg };
-    }
-    return best;
-  }
-  function navFxAlong(line, m) { /* point m meters along the line */
-    var cum = navFxCumFor(line), i = 1;
-    if (m <= 0) return { lat: line[0][0], lng: line[0][1] };
-    while (i < line.length - 1 && cum[i] < m) i += 1;
-    var seg = cum[i] - cum[i - 1], t = seg > 0 ? Math.max(0, Math.min(1, (m - cum[i - 1]) / seg)) : 0;
-    return { lat: line[i - 1][0] + (line[i][0] - line[i - 1][0]) * t, lng: line[i - 1][1] + (line[i][1] - line[i - 1][1]) * t };
-  }
-  function navFxLine() { /* the road route the nav is following right now (never a straight-line estimate) */
-    try {
-      var t = schedNavTrip(); if (t && schedNavRoute && schedNavRoute.id === t.id && !schedNavRoute.approx && schedNavRoute.line && schedNavRoute.line.length > 1) return schedNavRoute.line;
-      if (state.meter && state.meter.status === "running" && state.meter.dest && meterRoute && !meterRoute.approx && meterRoute.line && meterRoute.line.length > 1) return meterRoute.line;
-    } catch (e) {}
-    return null;
-  }
-  /* one GPS fix in: gate -> speed/heading -> snap; sets nav.fx (what navFxTarget carries forward) */
-  function navFxNote(pos, line, now) {
-    var c = pos && pos.coords; if (!c) return null;
-    now = now || Date.now();
-    var fix = { lat: +c.latitude, lng: +c.longitude, t: pos.timestamp, accuracy: c.accuracy };
-    if (!isFinite(fix.lat) || !isFinite(fix.lng)) return null;
-    var st = nav.fxs || (nav.fxs = { ts: 0, pt: null, jumps: 0 }), prev = st.pt, prevTs = st.ts;
-    var g = navFixGate(st, fix, now); nav.fxWhy = g.why || "ok";
-    if (!g.ok) return null;
-    var dt = prev && prevTs ? (g.ts - prevTs) / 1000 : 0, moved = prev ? navFxMeters(prev, fix) : 0;
-    var mps = c.speed != null && isFinite(c.speed) && c.speed >= 0 ? +c.speed : (dt >= 0.3 && dt <= 6 ? moved / dt : null);
-    var hdg = c.heading != null && isFinite(c.heading) && c.heading >= 0 && mps != null && mps >= 1 ? +c.heading : (prev && moved >= 8 && dt > 0 && dt <= 6 ? navFxBrg(prev, fix) : null);
-    var fx = { lat: fix.lat, lng: fix.lng, raw: { lat: fix.lat, lng: fix.lng }, ts: g.ts, at: now, mps: mps, hdg: hdg, m: null, snapped: false };
-    if (line) {
-      var s = navSnapRoute(line, fix, { acc: fix.accuracy != null && isFinite(fix.accuracy) ? +fix.accuracy : null, hdg: hdg, mps: mps, prevM: nav.fx && nav.fx.m != null ? nav.fx.m : null, dtMs: nav.fx ? g.ts - nav.fx.ts : null });
-      if (s) { fx.lat = s.lat; fx.lng = s.lng; fx.m = s.m; fx.snapped = true; fx.line = line; }
-    }
-    nav.fx = fx;
-    return fx;
-  }
-  /* where the arrow should be at time `now`: the fix carried forward from the moment the phone measured it */
-  function navFxTarget(fx, now) {
-    var age = Math.max(0, Math.min(NAVFX.EXTRAP_MS, now - fx.ts)), mps = fx.mps != null && fx.mps >= 1.34 ? fx.mps : 0;
-    if (!mps || fx.hdg == null || age <= 0) return { lat: fx.lat, lng: fx.lng };
-    var adv = mps * age / 1000;
-    if (fx.snapped && fx.line && fx.m != null) return navFxAlong(fx.line, fx.m + adv);
-    var r = fx.hdg * Math.PI / 180;
-    return { lat: fx.lat + Math.cos(r) * adv / 111320, lng: fx.lng + Math.sin(r) * adv / (111320 * Math.cos(fx.lat * Math.PI / 180)) };
-  }
-  function navFxActive() { return !!(nav.fx && Date.now() - nav.fx.at < 8000); }
-  function navFxStep(t) {
-    glide.raf = 0;
-    if (!carMarker || !navFxActive()) return;
-    var now = Date.now(), tg = navFxTarget(nav.fx, now), cur = null;
-    try { cur = carMarker.getLatLng(); } catch (e) {}
-    var dtm = nav.fxFrame ? Math.min(250, Math.max(1, now - nav.fxFrame)) : 16; nav.fxFrame = now;
-    var ll;
-    if (!cur || cur.distanceTo(window.L.latLng(tg.lat, tg.lng)) > 300) ll = window.L.latLng(tg.lat, tg.lng);
-    else { var a = 1 - Math.exp(-dtm / NAVFX.EASE_MS); ll = window.L.latLng(cur.lat + (tg.lat - cur.lat) * a, cur.lng + (tg.lng - cur.lng) * a); }
-    try { carMarker.setLatLng(ll); } catch (e) {}
-    navFollowPan(ll);
-    if (typeof requestAnimationFrame === "function" && !document.hidden) glide.raf = requestAnimationFrame(navFxStep);
-  }
-  if (typeof window !== "undefined") window.__pcsNavFix = { gate: navFixGate, snap: navSnapRoute, target: navFxTarget, note: navFxNote, state: function () { return nav.fx || null; }, why: function () { return nav.fxWhy; }, cfg: NAVFX, step: function () { return navFxStep(0); } }; /* test hook */
   function navGlideTo(pt) {
     if (!carMarker || !window.L) return;
-    if (navFxActive() && typeof requestAnimationFrame === "function" && !document.hidden) { if (glide.raf) { try { cancelAnimationFrame(glide.raf); } catch (e) {} } glide.raf = requestAnimationFrame(navFxStep); return; } /* v2.0m-cv: smooth carry-forward between fixes */
     var to = window.L.latLng(pt[0], pt[1]), cur = null;
     try { cur = carMarker.getLatLng(); } catch (e) {}
     if (glide.to && Math.abs(glide.to.lat - to.lat) < 1e-7 && Math.abs(glide.to.lng - to.lng) < 1e-7) return; /* same fix: keep gliding */
@@ -21934,7 +21813,6 @@
         state.folGps = { mph: c76.speed != null && isFinite(c76.speed) && c76.speed >= 0 ? c76.speed * 2.23694 : null,
           hdg: c76.heading != null && isFinite(c76.heading) && c76.speed != null && c76.speed > 0.8 ? c76.heading : null, at: now76, rawHdg: c76.heading != null && isFinite(c76.heading) ? +c76.heading : null, acc: c76.accuracy != null && isFinite(c76.accuracy) ? +c76.accuracy : null };
       } catch (e) {}
-      try { navFxNote(pos, navFxLine()); } catch (e) {} /* v2.0m-cv: arrow position gate + snap to the route */
       try { navNoteHeading(pos); } catch (e) {} /* v72u */
       try { brkNoteMotion(state.speedMph, Date.now()); } catch (e) {} /* v72u */
       try { trkNote(pos.coords.latitude, pos.coords.longitude, Date.now()); } catch (e) {} /* v2.0m-s day map track */
@@ -22052,7 +21930,7 @@
     if (!state.gpsWatch) {
       state.gpsWatch = navigator.geolocation.watchPosition(onGpsFix, function () {}, {
         enableHighAccuracy: true,
-        maximumAge: 0,
+        maximumAge: 1000,
         timeout: 15000
       });
     }
