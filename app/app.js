@@ -21653,10 +21653,36 @@
      in Follow, the map pans with it at the SAME zoom (no setView/zoom reset per GPS update, no animation restarts). */
   var glide = { from: null, to: null, t0: 0, raf: 0 };
   var GLIDE_MS = 1000;
+  /* v2.0m-dh (Matthew 12/11: "the map is still not smooth, a 1-2 second delay with a lag"). This ran liveMap.panTo() every animation frame
+     (~60/s). Leaflet's panTo/panBy fires "moveend" on EVERY call, even for a 0 px move, and every route line (and tile layer) re-clips and
+     redraws its whole path on each "moveend": the route was rebuilt about 60 times a second. Now: under 1 px = no pan at all; otherwise the map
+     pane moves every frame (same position as before, no lag) and "moveend" is sent only after 16 px of movement, at most once a second while
+     moving, and 300 ms after the car stops, so the route and tiles still catch up. Display only: where the arrow is drawn and where the map
+     centers are the same as before; the GPS position, miles left, ETA and the meter are not touched. */
+  var FOLLOW_END_PX = 16, FOLLOW_END_MS = 1000, FOLLOW_STOP_MS = 300;
+  var followPan = { px: 0, endAt: 0, timer: 0 };
+  function followMoveEnd() {
+    if (followPan.timer) { clearTimeout(followPan.timer); followPan.timer = 0; }
+    followPan.px = 0; followPan.endAt = Date.now();
+    try { if (liveMap && liveMap._loaded) liveMap.fire("moveend"); } catch (e) {}
+  }
   function navFollowPan(ll) {
     if (!liveMap || !liveMap._loaded || navMode() !== "follow") return;
     if (nav.touchAt && Date.now() - nav.touchAt < NAV_IDLE_MS) return;
-    try { liveMap.panTo(ll, { animate: false, noMoveStart: true }); } catch (e) {}
+    try {
+      var sz = liveMap.getSize(), c = liveMap.latLngToContainerPoint(ll);
+      var dx = Math.trunc(c.x - sz.x / 2), dy = Math.trunc(c.y - sz.y / 2);
+      if (!dx && !dy) return; /* under 1 px: nothing to move, no events */
+      if (typeof liveMap._rawPanBy !== "function" || Math.abs(dx) > sz.x || Math.abs(dy) > sz.y) { /* a jump: the full Leaflet path */
+        followPan.px = 0; liveMap.panTo(ll, { animate: false, noMoveStart: true }); return;
+      }
+      liveMap._rawPanBy(window.L.point(dx, dy));
+      liveMap.fire("move");
+      followPan.px += Math.abs(dx) + Math.abs(dy);
+      if (followPan.timer) { clearTimeout(followPan.timer); followPan.timer = 0; }
+      if (followPan.px >= FOLLOW_END_PX || Date.now() - followPan.endAt >= FOLLOW_END_MS) followMoveEnd();
+      else followPan.timer = setTimeout(followMoveEnd, FOLLOW_STOP_MS);
+    } catch (e) { try { liveMap.panTo(ll, { animate: false, noMoveStart: true }); } catch (e2) {} }
   }
   function glideStep(t) {
     glide.raf = 0;
@@ -22000,6 +22026,38 @@
     }
   }
 
+  /* v2.0m-dh: on a GPS fix (onGpsFix) rebuild the pins and route lines only when something they draw changed (open requests, the road
+     route, the destination or stop, the scheduled-ride route); otherwise just move the arrow. Every other caller still rebuilds in full. */
+  var boardSync = { map: null, group: null, sig: "", mr: null, sr: null, bounds: null, w: 0, h: 0 };
+  function boardSyncSig() {
+    var M = state.meter, parts = [ROLE === "driver" && !canGoOnline() ? "off" : "on", state.selectedOpenCode || ""];
+    if (!(ROLE === "driver" && !canGoOnline())) (state.openRides || []).forEach(function (r) { parts.push(r.code + ":" + r.pickupLat + "," + r.pickupLng); });
+    if (ROLE === "driver") {
+      if (meterOnMap() && M.dest) {
+        var key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : "");
+        var roadOk = !!(meterRoute && meterRoute.key === key && meterRoute.line && meterRoute.line.length > 1);
+        parts.push("m", key, M.stop && !M.stopDone ? "stop" : "", roadOk ? "road" + (meterRoute.approx ? "a" : "") : "straight");
+        if (!roadOk) { var h = meterHerePt(); parts.push(h ? h.lat + "," + h.lng : "") ; } /* the dashed straight line starts at the car: follows every fix */
+      }
+      var t = null; try { t = schedNavTrip(); } catch (e) {}
+      if (t) parts.push("s", t.id, schedNavRoute && schedNavRoute.id === t.id ? "r" : "n");
+    }
+    return parts.join("|");
+  }
+  function syncDriverBoardMarkersFix() {
+    if (!boardMapStillMounted() || !carMarker || !state.boardMarkers) return syncDriverBoardMarkers();
+    if (!(isFinite(state.hereLat) && isFinite(state.hereLng))) return syncDriverBoardMarkers();
+    var el = liveMap.getContainer();
+    var same = boardSync.map === liveMap && boardSync.group === state.boardMarkers && boardSync.bounds && boardSync.mr === meterRoute &&
+      boardSync.sr === schedNavRoute && boardSync.w === el.clientWidth && boardSync.h === el.clientHeight && carMarker._map === liveMap && boardSync.sig === boardSyncSig();
+    if (!same) return syncDriverBoardMarkers();
+    var here = [+state.hereLat, +state.hereLng], bounds = boardSync.bounds.slice();
+    navGlideTo(here);
+    navRotateMarker();
+    bounds[0] = here;
+    navPlaceMap(bounds);
+    if (ROLE === "driver") try { schedFullApply(); } catch (e) {}
+  }
   function syncDriverBoardMarkers() {
     if (!boardMapStillMounted()) return;
     if (state.boardMarkers) {
@@ -22040,6 +22098,7 @@
       bounds.push([+ride.pickupLat, +ride.pickupLng]);
     });
     if (ROLE === "driver") { meterMapLayers(bounds); try { schedNavLayers(bounds); } catch (e) {} } /* v71 meter route; v75s scheduled ride: in-app route to the pickup */
+    boardSync = { map: liveMap, group: state.boardMarkers, sig: boardSyncSig(), mr: meterRoute, sr: schedNavRoute, bounds: bounds.slice(), w: liveMap.getContainer().clientWidth, h: liveMap.getContainer().clientHeight };
     navPlaceMap(bounds); /* v72u: Follow (street zoom on the driver) or Full route; never yanks the map while the driver is touching it */
     if (ROLE === "driver") try { schedFullApply(); } catch (e) {} /* v75x: Full screen map button + tap on the pickup leg */
     setTimeout(function () {
@@ -22323,6 +22382,7 @@
   }
 
   function onGpsFix(pos) {
+    var gpsArrived = Date.now(); /* v2.0m-dh: when this fix reached the app (for the GPS timing log) */
     if (!pos || !pos.coords) return;
     var first = !isFinite(state.hereLat);
     state.hereLat = pos.coords.latitude;
@@ -22341,6 +22401,7 @@
       try { navDrNote(pos); } catch (e) {} /* v2.0m-db: every fix feeds the predicted arrow (never dropped) */
       try { brkNoteMotion(state.speedMph, Date.now()); } catch (e) {} /* v72u */
       try { trkNote(pos.coords.latitude, pos.coords.longitude, Date.now()); } catch (e) {} /* v2.0m-s day map track */
+      try { gpsLogNote(pos, gpsArrived); } catch (e) {} /* v2.0m-dh: quiet GPS timing log (nothing on screen) */
       try { autoBrkTick(Date.now()); } catch (e) {} /* v74d */
       noteAutoWait(pos); /* v57: 4:30 OK check; 5:00 stop ask; police assist if not OK */
       trackDailyMiles(pos);
@@ -22371,7 +22432,7 @@
       nearPickupZoom(false);
     }
     if (ROLE === "driver" && state.screen === "home" && boardMapStillMounted()) {
-      syncDriverBoardMarkers();
+      syncDriverBoardMarkersFix(); /* v2.0m-dh: moves the arrow; rebuilds pins/lines only when they changed */
       publishDriverPresence();
     } else if (carMarker) {
       var dest;
@@ -22455,7 +22516,7 @@
     if (!state.gpsWatch) {
       state.gpsWatch = navigator.geolocation.watchPosition(onGpsFix, function () {}, {
         enableHighAccuracy: true,
-        maximumAge: 1000,
+        maximumAge: 0, /* v2.0m-dh: was 1000; the same as the driver's other location calls (always a fresh fix, never a cached one) */
         timeout: 15000
       });
     }
@@ -23130,11 +23191,39 @@
     trkBuf.push(p);
     if (now - trkSentAt >= 60000) trkFlush(id, day, now);
   }
+  /* v2.0m-dh (Matthew 12/11: the map is 1-2 s behind): quiet GPS timing log, Matthew's own phone only, nothing on screen. Per fix:
+     [phone GPS time (pos.timestamp), when it reached the app (Date.now()), ms since the previous fix reached the app, flags 1 = speed null,
+     2 = heading null, 4 = same fix again]. A rolling buffer of the last 2000 fixes is kept in localStorage (saved every 15 s and when the app is
+     hidden). With the existing track flush (trkFlush, no new network call) a compact summary goes under the same day, next to "track":
+     gpslag/<sec> = "n,nullSpeed,nullHeading,dup|age,gap;age,gap;..." (age = reached the app minus GPS time, gap = ms since the last fix, both ms). */
+  var GPSLOG_KEY = "pcs-gpslog-v1", GPSLOG_MAX = 2000, gpsLog = { buf: null, prevAt: 0, prevTs: 0, savedAt: 0, pend: [], hooked: false };
+  function gpsLogOn() { try { return (localStorage.getItem("pcs-trk-last-id") || "") === TRK_OWNER; } catch (e) { return false; } }
+  function gpsLogSave() { try { if (gpsLog.buf) localStorage.setItem(GPSLOG_KEY, JSON.stringify(gpsLog.buf)); gpsLog.savedAt = Date.now(); } catch (e) {} }
+  function gpsLogNote(pos, arrived) {
+    if (ROLE !== "driver" || !pos || !pos.coords || !gpsLogOn()) return;
+    if (!gpsLog.buf) { try { gpsLog.buf = JSON.parse(localStorage.getItem(GPSLOG_KEY) || "[]") || []; } catch (e) { gpsLog.buf = []; } }
+    if (!gpsLog.hooked && typeof document !== "undefined") { gpsLog.hooked = true; document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") gpsLogSave(); }); }
+    var c = pos.coords, ts = Number(pos.timestamp) || 0, at = arrived || Date.now();
+    var flags = (c.speed == null || !isFinite(c.speed) ? 1 : 0) | (c.heading == null || !isFinite(c.heading) ? 2 : 0) | (ts && ts === gpsLog.prevTs ? 4 : 0);
+    var rec = [ts, at, gpsLog.prevAt ? at - gpsLog.prevAt : 0, flags];
+    gpsLog.prevAt = at; gpsLog.prevTs = ts;
+    gpsLog.buf.push(rec); gpsLog.pend.push(rec);
+    if (gpsLog.buf.length > GPSLOG_MAX + 100) gpsLog.buf = gpsLog.buf.slice(-GPSLOG_MAX);
+    if (gpsLog.pend.length > 3000) gpsLog.pend = gpsLog.pend.slice(-3000);
+    if (at - gpsLog.savedAt >= 15000) gpsLogSave();
+  }
+  function gpsLogTake() { /* the not-yet-sent fixes as one compact chunk, or null */
+    var p = gpsLog.pend; if (!p.length) return null; gpsLog.pend = [];
+    var ns = 0, nh = 0, nd = 0, parts = p.map(function (r) { if (r[3] & 1) ns += 1; if (r[3] & 2) nh += 1; if (r[3] & 4) nd += 1; return (r[0] ? r[1] - r[0] : "") + "," + r[2]; });
+    return { items: p, key: Math.round((p[0][1] - trkDS.t0) / 1000), s: p.length + "," + ns + "," + nh + "," + nd + "|" + parts.join(";") };
+  }
   function trkFlush(id, day, now) {
     if (!trkBuf.length || !signedIn()) return;
     var pts = trkBuf, body = {}; trkBuf = []; trkSentAt = now || Date.now();
     body["track/" + pts[0][0]] = pts.map(function (p) { return p.join(","); }).join(";");
-    try { authFetch(milesUrl(id, day), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(function (r) { if (!r.ok) trkBuf = pts.concat(trkBuf); }).catch(function () { trkBuf = pts.concat(trkBuf); }); } catch (e) { trkBuf = pts.concat(trkBuf); }
+    var gl = null; try { gl = gpsLogTake(); if (gl) body["gpslag/" + gl.key] = gl.s; } catch (e) { gl = null; }
+    var back = function () { trkBuf = pts.concat(trkBuf); if (gl) gpsLog.pend = gl.items.concat(gpsLog.pend); };
+    try { authFetch(milesUrl(id, day), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(function (r) { if (!r.ok) back(); }).catch(back); } catch (e) { back(); }
   }
   function trkRelabel(sinceMs, from, to) { /* v2.0m-s: re-color points from sinceMs on (local copy + not-yet-sent buffer) */
     var id = trkId(), d = chicagoToday(), m = trkRead(id), sec = Math.floor((sinceMs - trkDS.t0) / 1000) - 1, fix = function (p) { if (p[0] >= sec && p[3] === from) p[3] = to; };
