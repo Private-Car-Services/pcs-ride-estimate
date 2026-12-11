@@ -4350,7 +4350,7 @@
     document.body.appendChild(m);
     m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
       m.remove();
-      if (b.id === "q-off-no") { goOfflineNow(); return; } /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
+      if (b.id === "q-off-no") { var undoOff = qStatusPaint("q-set-offline"); qAfterPaint(function () { try { goOfflineNow(); } finally { undoOff(); } }); return; } /* v2.0m-dc: Offline shows on the next frame, then the same code runs */ /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
       if (OFFLINE_LOGOUT_ASKS_POST) { offlinePostAsk(); return; }
       goOfflineNow(); endOfDay(); });
   }
@@ -18830,14 +18830,16 @@
   function bindMeter() {
     if (ROLE !== "driver") return;
     var on = function (id, fn) { var el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
-    on("open-meter-std", function () { state.meterKind = "meter"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); }); /* v2.0m-c */
+    /* v2.0m-dc: the three ride-type buttons on Home show as picked on the next frame; the same code (full redraw) runs right after the paint */
+    var onP = function (id, fn) { var el = document.getElementById(id); if (el) el.addEventListener("click", function () { try { el.classList.remove("secondary"); el.setAttribute("aria-pressed", "true"); } catch (e) {} qAfterPaint(fn); }); };
+    onP("open-meter-std", function () { state.meterKind = "meter"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); }); /* v2.0m-c */
     on("hub-meter-std", function () { state.meterKind = "meter"; state.meterOpen = true; state.hubOpen = false; state.hubView = "menu"; state.meterError = ""; render(); });
     on("meter-kind-meter", function () { state.meterKind = "meter"; render(); });
-    on("open-meter-cmp", function () { if (!cmpAllowed()) return; state.meterKind = "comparison"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); });
+    onP("open-meter-cmp", function () { if (!cmpAllowed()) return; state.meterKind = "comparison"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); });
     on("hub-meter-cmp", function () { if (!cmpAllowed()) return; state.meterKind = "comparison"; state.meterOpen = true; state.hubOpen = false; state.hubView = "menu"; state.meterError = ""; render(); });
     on("meter-kind-cash", function () { state.meterKind = "cash"; render(); });
     on("meter-kind-comparison", function () { if (!cmpAllowed()) return; state.meterKind = "comparison"; render(); });
-    on("open-meter", function () { state.meterKind = "cash"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); });
+    onP("open-meter", function () { state.meterKind = "cash"; state.meterOpen = true; state.hubOpen = false; state.meterError = ""; render(); });
     on("hub-meter", function () { state.meterKind = "cash"; state.meterOpen = true; state.hubOpen = false; state.hubView = "menu"; state.meterError = ""; render(); });
     on("meter-reopen", function () { state.meterOpen = !(state.meter && state.meter.status === "running"); render(); });
     on("meter-show-rider", meterShowRiderQr);
@@ -23370,9 +23372,64 @@
     }
     if (want) qPaintHosts();
   }
+  /* v2.0m-dc (Matthew 12/11: a 3 to 5 s lag when he taps Available / Break / a ride type): the tap used to run the whole status change
+     and a full Home redraw BEFORE the screen could paint. Now the tapped status shows on the very next frame, and the same code runs
+     right after that paint (same steps, same order, same saves). qStatusPaint() draws exactly what the redraw will draw; if the
+     normal code decides not to change anything (no redraw), the old look is put back. */
+  function qAfterPaint(fn) {
+    var done = false, go = function () { if (done) return; done = true; fn(); };
+    try { requestAnimationFrame(function () { setTimeout(go, 0); }); } catch (e) {}
+    setTimeout(go, 250); /* page hidden: frames pause, still run it */
+  }
+  function qStatusPaint(what, t) {
+    var none = function () {};
+    var av = document.getElementById("q-avail"), sw = av && av.querySelector(".q-switch");
+    if (!av || !sw) return none;
+    var ids = ["q-set-available", "q-set-onride", "q-set-break", "q-set-offline"], on = document.getElementById("q-set-onride");
+    var was = { c: av.className, a: ids.map(function (i) { var b = document.getElementById(i); return b ? b.getAttribute("aria-checked") : null; }), l: on ? on.textContent : "" };
+    var menu = document.getElementById("q-rt-menu");
+    var set = function (cls, id) {
+      ["q-busy", "q-break", "q-offline"].forEach(function (c) { av.classList.toggle(c, c === cls); });
+      if (on) on.textContent = id === "q-set-onride" && t && t.getAttribute("data-rt") ? t.getAttribute("data-rt") : "On a ride"; /* the pill shows the picked ride type */
+      ids.forEach(function (i) { var b = document.getElementById(i); if (b) b.setAttribute("aria-checked", i === id ? "true" : "false"); });
+    };
+    var checked = function (id) { var b = document.getElementById(id); return !!b && b.getAttribute("aria-checked") === "true"; };
+    if (what === "q-set-available") {
+      if (checked("q-set-available") || /\bq-offline\b/.test(av.className)) return none; /* already Available / Offline -> Available asks first */
+      set("", "q-set-available"); if (menu) menu.remove();
+    } else if (what === "q-set-break") {
+      var bb = document.getElementById("q-set-break");
+      if (checked("q-set-break") || (bb && bb.getAttribute("data-ride-lock")) || !brkStoppedOk(Date.now())) return none;
+      set("q-break", "q-set-break");
+    } else if (what === "q-set-onride") {
+      if (menu) menu.remove(); else sw.insertAdjacentHTML("afterend", rtMenuHtml());
+    } else if (what === "pick") {
+      set("q-busy", "q-set-onride"); if (menu) menu.remove();
+    } else if (what === "q-set-offline") {
+      set("q-offline", "q-set-offline");
+    } else return none;
+    return function () {
+      if (!av.isConnected) return; /* the normal code redrew Home: that is the real state */
+      av.className = was.c;
+      ids.forEach(function (i, k) { var b = document.getElementById(i); if (b && was.a[k] != null) b.setAttribute("aria-checked", was.a[k]); });
+      if (on && on.isConnected) on.textContent = was.l;
+      var m2 = document.getElementById("q-rt-menu");
+      if (what === "q-set-onride") { if (m2 && !menu) m2.remove(); else if (!m2 && menu) sw.insertAdjacentElement("afterend", menu); }
+      else if (what === "pick" && !m2 && menu) sw.insertAdjacentElement("afterend", menu);
+    };
+  }
   function qClick(ev) {
     var t = ev.target && ev.target.closest ? ev.target.closest(".q-rt-pick,#q-join,#q-unjoin,#q-leave,#q-leave-yes,#q-leave-no,#q-set-available,#q-set-onride,#q-set-break,#q-set-offline,#q-auth-go") : null;
     if (!t || t.disabled) return;
+    var pf = t.classList && t.classList.contains("q-rt-pick") ? "pick" : (t.id === "q-set-available" || t.id === "q-set-onride" || t.id === "q-set-break") ? t.id : "";
+    if (pf) { /* v2.0m-dc: paint first, then run the unchanged handler */
+      var undo = qStatusPaint(pf, t);
+      qAfterPaint(function () { try { qClickRun(t); } finally { undo(); } });
+      return;
+    }
+    qClickRun(t);
+  }
+  function qClickRun(t) {
     if (t.classList && t.classList.contains("q-rt-pick")) { qd.rtMenu = false; rtStart(t.getAttribute("data-rt")); if (!qManualBusy() || qOnBreak()) qSetManualBusy(true); else render(); return; } /* v2.0m-q */
     if (t.id === "q-auth-go") {
       var pass = (document.getElementById("q-auth-pass") || {}).value || "";
