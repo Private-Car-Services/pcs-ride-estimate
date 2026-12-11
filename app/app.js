@@ -19103,8 +19103,9 @@
         ? ( /* v76a (Matthew 10/17: Offline Home had the scheduled rides but no map): same layout as Available. Metered ride + the
              gating line on one row, then the map pinned on top (just you, open requests stay hidden while Offline), then the
              collapsible Scheduled rides section below it. homeMapFit sizes it the same way (half screen open, full when collapsed). */
-          '<div class="home-row" id="home-row" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0">' + /* v2.0m-c: wraps */
-          (state.meter ? "" : homeMeterBtnsHtml()) +
+          /* v2.0m-cz (Matthew 12/11): Offline ride buttons = the very same one-line, equal-width row as Available */
+          (state.meter ? "" : '<div class="home-row home-btn-row" id="home-row" style="display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:4px 0">' + homeMeterBtnsHtml(true) + "</div>") +
+          '<div class="home-row" id="home-gated-row" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0">' +
           '<p class="lede" id="home-gated-note" style="flex:1 1 auto;margin:0;font-size:14px">Finish the steps above to go online and see open requests.</p>' +
           (bgGpsTipDismissed() && !state.bgTipPeek ? bgGpsTipCard() : "") + "</div>" +
           (bgGpsTipDismissed() && !state.bgTipPeek ? "" : bgGpsTipCard()) +
