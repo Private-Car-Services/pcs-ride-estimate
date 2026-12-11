@@ -4140,6 +4140,7 @@
     now = now || Date.now();
     if (!st || st.src === "fresh" || !(Number(st.at) > 0)) return ["#b91c1c", "#fff"];
     var age = now - Number(st.at);
+    if (age < 3600000) return ["#20371d", "#fff"]; /* v2.0m-dg (Matthew 12/11): first hour after the wash = the PCS login logo's background green, white text */
     if (age < 24 * 3600000) return ["#15803d", "#fff"];
     if (age < 48 * 3600000) return ["#f5b400", "#1a1a1a"];
     return ["#b91c1c", "#fff"];
@@ -4152,12 +4153,55 @@
     var h = Math.max(1, Math.round(left / 3600000));
     return "Due in " + h + (h === 1 ? " hour" : " hours");
   }
+  function washLines(st, wc) { /* v2.0m-dg (Matthew 12/11): yellow (24 to under 48 h since the wash): "Car wash is due within the next" + the time left;
+     red with a wash logged (48 h on): "Car wash due now" + the time left; on those two the second line drops "Due in" ("30 hours", "1 hour", "N minutes"),
+     and "Due now" stays once the time has run out. First hour, green, and red with no wash logged keep "Car wash complete" + washDueText.
+     Both lines are shown in Title Case in every state. Returns [line 1, line 2]. */
+    var logged = !!st && st.src !== "fresh" && Number(st.at) > 0, due = washDueText(st);
+    var l = logged && (wc[0] === "#f5b400" || wc[0] === "#b91c1c") ? [wc[0] === "#f5b400" ? "Car wash is due within the next" : "Car wash due now", due.indexOf("Due in ") === 0 ? due.slice(7) : due] : ["Car wash complete", due];
+    var tc = function (t) { return String(t).replace(/(^|\s)([a-z])/g, function (m, a, c) { return a + c.toUpperCase(); }); }; /* v2.0m-dg (Matthew 12/11): "Make all the words capitalized" = Title Case on both lines, every state */
+    return [tc(l[0]), tc(l[1])];
+  }
   function washHomeHtml() {
     if (ROLE !== "driver" || !signedIn()) return "";
     var st = washStatus();
     var wc = washBtnColor(st); /* v2.0m-da (Matthew 12/11): button color only; the 72 h login gate and the timer text are unchanged */
-    return '<div id="wash-box" style="margin:10px 0 0"><button type="button" class="btn secondary" id="wash-done-btn" style="width:100%;min-height:48px;background:' + wc[0] + ';color:' + wc[1] + ';border-color:' + wc[0] + '"><span style="display:block">Car wash complete</span><span id="wash-due" style="display:block;font-size:13px;font-weight:700;margin-top:2px">' + esc(washDueText(st)) + "</span></button></div>"; /* v2.0m-da: the separate line under the button moved inside it */
+    var wl = washLines(st, wc), wh = [esc(wl[0]), esc(wl[1])]; /* v2.0m-dg */
+    if (wl[0] === "Car Wash Due Now") { /* v2.0m-dg (Matthew 12/11): red with a wash logged: "NOW" in all caps and bold (font-weight 900; the button is 700, line 2 is 700) */
+      var bw = '<span id="wash-now" style="font-weight:900">NOW</span>';
+      wh[0] = "Car Wash Due " + bw; if (wl[1] === "Due Now") wh[1] = "Due " + bw.replace(' id="wash-now"', "");
+    }
+    return '<div id="wash-box" style="margin:10px 0 0"><button type="button" class="btn secondary" id="wash-done-btn" style="width:100%;min-height:48px;background:' + wc[0] + ';color:' + wc[1] + ';border:2px solid #fff"><span style="display:block">' + wh[0] + '</span><span id="wash-due" style="display:block;font-size:13px;font-weight:700;margin-top:2px">' + wh[1] + "</span></button></div>"; /* v2.0m-da: the separate line under the button moved inside it */
   }
+  /* v2.0m-dg (Matthew 12/11): after a login, once the login steps are finished (car wash question, car confirm, opening odometer) and Home is open,
+     if the car wash button is yellow or red (including red with no wash logged), show "Car Wash Due" once for that login. One button, "Got It", only closes it.
+     Never while a login step, another pop-up, a ride or the meter is up (it waits), never when the button is green. Styled like the maintenance due pop-up. */
+  var washDuePopT = 0, washDuePopPending = false; /* in memory only: set by a real sign-in on this page, lost on reload, so reopening the app never shows it */
+  function washDuePopArm() { washDuePopPending = true; }
+  function washDuePopCheck() {
+    if (ROLE !== "driver" || typeof document === "undefined") return false;
+    var ov = document.getElementById("wash-due-pop");
+    if (!signedIn()) { if (ov) ov.remove(); return false; }
+    if (ov) return true;
+    if (!washDuePopPending) return false; /* only after a real sign-in; not on reopen, Break or Offline */
+    if (state.washLoginPending || state.loginGate || state.milesNeedStart || state.screen !== "home") return false;
+    var busy = ["wash-login-ask", "veh-pick", "miles-start-form", "dl-overlay", "vm-pop", "vm-gate", "login-form"];
+    for (var i = 0; i < busy.length; i++) if (document.getElementById(busy[i])) return false;
+    try { if (driverRideLocked() || meterActive() || driverMidRide()) return false; } catch (e) { return false; }
+    var st = washStatus(), wc = washBtnColor(st);
+    washDuePopPending = false; /* decided for this login: once only */
+    if (wc[0] !== "#f5b400" && wc[0] !== "#b91c1c") return false;
+    var m = document.createElement("div"); m.id = "wash-due-pop"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-labelledby", "wash-due-pop-title");
+    m.style.cssText = "position:fixed;inset:0;z-index:9700;background:rgba(0,0,0,.7);overflow:auto;padding:max(60px, calc(20px + env(safe-area-inset-top))) 14px 40px";
+    m.innerHTML = '<div style="background:#102810;border:2px solid ' + (wc[0] === "#b91c1c" ? "#e5534b" : "#f0b429") + ';border-radius:14px;padding:16px;max-width:420px;margin:0 auto;color:#eef5ee">' +
+      '<p id="wash-due-pop-title" style="font-weight:800;font-size:19px;margin:0 0 8px">Car Wash Due</p>' +
+      '<p style="font-size:17px;font-weight:700;margin:0">If a car wash is not completed before the car wash timer runs out, you will be automatically logged out and will not be able to log back in until the car wash is completed.</p>' +
+      '<div style="display:flex;gap:8px;margin-top:12px"><button type="button" class="btn" id="wash-due-pop-ok" style="flex:1;margin:0">Got It</button></div></div>';
+    document.body.appendChild(m);
+    m.querySelector("#wash-due-pop-ok").addEventListener("click", function () { m.remove(); });
+    return true;
+  }
+  if (typeof window !== "undefined" && ROLE === "driver") washDuePopT = setInterval(function () { try { washDuePopCheck(); } catch (e) {} }, 1000);
   function washLoginTick() { /* true while the login car-wash question is up */
     if (!state.washLoginPending || ROLE !== "driver" || !signedIn()) return false;
     var st = washStatus();
@@ -4237,7 +4281,7 @@
     try { if (typeof window !== "undefined") { window.addEventListener("pageshow", resume); window.addEventListener("focus", resume); } } catch (e) {}
   }
   washExpiryStart();
-  if (typeof window !== "undefined") window.__pcsWash = { endRec: washLogoutEndRec, fillEarlier: washLogoutEndFillEarlier, logoutHook: function (f) { finishLogoutHook = f; }, rideLock: function (v) { rideLockTest = v; }, expiry: washExpiryCheck, expState: function () { return washExp; }, status: washStatus, cands: washCands, done: washDoneNow, text: washLeftText, tick: washLoginTick, pending: function (v) { state.washLoginPending = !!v; }, html: washHomeHtml, key: washKey, per: function (v) { if (v) WASH_TIMER_PER = v; return WASH_TIMER_PER; } }; /* test hook */
+  if (typeof window !== "undefined") window.__pcsWash = { endRec: washLogoutEndRec, fillEarlier: washLogoutEndFillEarlier, logoutHook: function (f) { finishLogoutHook = f; }, rideLock: function (v) { rideLockTest = v; }, expiry: washExpiryCheck, expState: function () { return washExp; }, status: washStatus, cands: washCands, done: washDoneNow, text: washLeftText, tick: washLoginTick, pending: function (v) { state.washLoginPending = !!v; }, html: washHomeHtml, duePop: washDuePopCheck, duePopArm: washDuePopArm, key: washKey, per: function (v) { if (v) WASH_TIMER_PER = v; return WASH_TIMER_PER; } }; /* test hook */
   function washAskHtml() {
     if (!qd.washAsk) return "";
     return '<div id="q-wash-ask" style="margin:8px 0;padding:10px;border:2px solid #2e7d32;border-radius:12px;background:#f1faf3"><div style="font-weight:800;font-size:17px;color:#0b3d23;margin-bottom:8px">Did you get your car washed today?</div>' +
@@ -19652,7 +19696,7 @@
           if (ROLE === "driver") {
             /* v50: pull the saved car details + photos from the server (or back them up if only here). */
             syncDriverProfile().then(function () { render(); });
-            noteFreshLogin(); /* v72w */ state.loginGate = true; state.preGateOpenedAt = 0; /* v75u */
+            noteFreshLogin(); try { washDuePopArm(); } catch (eWP) {} /* v2.0m-dg */ /* v72w */ state.loginGate = true; state.preGateOpenedAt = 0; /* v75u */
             try { if (!driverRideLocked()) localStorage.setItem(qOffKey(), "1"); localStorage.setItem("pcs-login-at", String(Date.now())); } catch (e) {} /* v73: every login lands on Offline; v74b login time (forced logouts before it are ignored) */
             mergeMidnightSplit(); /* v72r */
             ensureMilesDayReady();
@@ -19829,7 +19873,7 @@
           if (ROLE === "driver") {
             /* v50: pull the saved car details + photos from the server (or back them up if only here). */
             syncDriverProfile().then(function () { render(); });
-            noteFreshLogin(); /* v72w */ state.loginGate = true; state.preGateOpenedAt = 0; /* v75u */
+            noteFreshLogin(); try { washDuePopArm(); } catch (eWP) {} /* v2.0m-dg */ /* v72w */ state.loginGate = true; state.preGateOpenedAt = 0; /* v75u */
             try { if (!driverRideLocked()) localStorage.setItem(qOffKey(), "1"); localStorage.setItem("pcs-login-at", String(Date.now())); } catch (e) {} /* v73: every login lands on Offline; v74b login time (forced logouts before it are ignored) */
             mergeMidnightSplit(); /* v72r */
             ensureMilesDayReady();
