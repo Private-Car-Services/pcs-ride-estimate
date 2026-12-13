@@ -10816,6 +10816,7 @@
       try { link = squareInvoiceLink(src); } catch (e) { link = null; }
       var keep = { invoiceNo: String(row.invoiceNo || (link && link.invoiceNo) || ""), amountCents: row.amountCents, taxCents: row.taxCents };
       if (link && link.pay) keep.square = { invoiceNumber: link.invoiceNo, status: link.pay === "paid" ? "PAID" : "UNPAID", public_url: link.pay === "unpaid" ? link.url : "", payments: link.pay === "paid" ? [{ status: "COMPLETED", refundedCents: 0, receipt_url: link.url }] : [] };
+      try { var mny = sqMoneyOf(Object.assign({}, row, src)); if (mny && (mny.tipCents != null || mny.paidTotalCents != null || mny.subtotalCents != null)) keep.money = mny; } catch (eM) {} /* v2.0m-dy: Square's own amounts when the Worker sends them (never guessed) */
       keep.fetchedAt = Date.now();
       verInv[id] = keep;
     });
@@ -16908,7 +16909,9 @@
     if (tripGo) { invTripDone(M, tripGo, now); return; }
     meterSave();
     meterGeocodeEnds(M);
+    if (!M.prepaid && M.schedId && endPaidSettle(M)) return; /* v2.0m-dy: paid before End ride (Square invoice): close out, no Pay now */
     render();
+    if (!M.prepaid && M.schedId) endPaidRecheck(M); /* v2.0m-dy: ask Square (Worker) fresh; Pay now waits for the answer */
     if (!M.prepaid && meterKindOf(M) !== "comparison") meterSchedulePoll(METER_POLL_MS); /* v2.0m-e: no pay poll on a Comparison ride */ /* the rider may pay from their meter page (saved card): flip to Paid by itself */
   }
   /* v2.0m-du (Matthew 12/12): a multi-trip ticket (several scheduled trips on one invoice number) is closed out ONCE, after the last trip.
@@ -16938,6 +16941,82 @@
     meterClear();
   }
   if (typeof window !== "undefined") window.__pcsInvTrip = { left: invTripLeft };
+  /* v2.0m-dy (Matthew 12/13, Don Mordas #000673, Square Tap to Pay $124.67): the ride card showed Paid (Worker /driver/invoice, live from
+     Square) but the Ride ended screen read only the calendar copy of sqInvoice (synced the day before: UNPAID) and offered Pay now.
+     Paid before End ride = THIS card's own invoice number is PAID per the Worker read (verInv) or per the synced sqInvoice. Amounts come
+     only from Square's data: subtotal / tax / total from the invoice; tip and amount paid from the Worker or a PAID synced sqInvoice; a
+     tip Square has not reported stays blank (null), never $0 by guess. Pure (tested). null = not known paid: the screen is unchanged. */
+  function endSquarePaid(M) {
+    if (!M || !M.schedId) return null;
+    var r = null; try { r = schedFind(M.schedId); } catch (e) { r = null; }
+    if (!r) return null;
+    if (String(r.payState || r.paymentStatus || "").toLowerCase() === "invoice_pending") return null; /* same rule as v2.0m-cq */
+    var own = invNorm(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || "");
+    if (!own) return null;
+    var v = typeof verInv !== "undefined" ? verInv[M.schedId] : null, vs = v && !v.stale && v.square ? v.square : null;
+    var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    var qPaid = !!(q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID") && invNorm(q.number || q.invoiceNo || q.invoiceNumber || "") === own);
+    var src = vs && String(vs.status || "").toUpperCase() === "PAID" && invNorm(vs.invoiceNumber || "") === own ? "worker" : qPaid ? "sync" : "";
+    if (!src) return null;
+    var qm = q ? sqMoneyOf(q) : null, wm = src === "worker" && v.money ? v.money : null;
+    var pick = function (k) { return wm && wm[k] != null ? wm[k] : null; };
+    var sub = pick("subtotalCents") != null ? pick("subtotalCents") : qm ? qm.subtotalCents : null;
+    var tax = pick("taxCents") != null ? pick("taxCents") : qm ? qm.taxCents : null;
+    var tot = pick("totalCents") != null ? pick("totalCents") : qm ? qm.totalCents : null;
+    var tip = pick("tipCents"), paid = pick("paidTotalCents");
+    if (tip == null && paid == null && qPaid && qm) { tip = qm.tipCents; paid = qm.paidTotalCents; } /* only a PAID synced copy speaks for the payment */
+    if (tip == null && paid != null && tot != null && paid >= tot) tip = paid - tot;
+    if (paid == null && tip != null && tot != null) paid = tot + tip;
+    if (sub != null && tax != null && tot != null && sub + tax !== tot) { sub = null; tax = null; } /* inconsistent: blank */
+    if ((qm && qm.split) || (wm && wm.split)) { sub = null; tax = null; tot = null; tip = null; paid = null; } /* shared / split invoice: per-ride split unknown */
+    var receipt = vs && vs.payments && vs.payments[0] ? rideSquareHttps(vs.payments[0].receipt_url || "") : rideSquareHttps(q && (q.receipt_url || q.receiptUrl));
+    return { invoiceNo: rideInvoiceDisplayNo(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || own), src: src, subtotalCents: sub, taxCents: tax, totalCents: tot, tipCents: tip, paidTotalCents: paid, receiptUrl: receipt || "" };
+  }
+  /* v2.0m-dy: close out a ride Square already shows PAID. No charge, no link. Ride, PAYMENTS and pay week (goal sheet) get fare / tax / tip from Square. */
+  function meterFinishSquarePaid(M, info, now) {
+    var rec = null; try { rec = meterFareRec(M); } catch (e) { rec = null; }
+    var sub = info.subtotalCents != null ? info.subtotalCents : rec && !rec.pending ? rec.sub : null;
+    var tax = info.subtotalCents != null ? info.taxCents : rec && !rec.pending ? rec.tax : null;
+    var tot = sub != null && tax != null ? sub + tax : null;
+    var pct = meterRidePct(M), com = sub != null ? Math.round(sub * (Number(pct) || 0) / 100) : null, tip = info.tipCents;
+    M.pay = { status: "paid_other", method: "square_invoice", squareInvoicePaid: true, invoiceNo: info.invoiceNo, amountCents: tot, tipCents: tip, paidTotalCents: info.paidTotalCents,
+      receiptUrl: info.receiptUrl, paidAt: now, via: "square_invoice", src: info.src };
+    M.status = "paid";
+    M.payChk = "fin";
+    state.meterOtherOpen = false; state.meterUnpaidAsk = false; state.meterBusy = "";
+    meterSave();
+    meterStopTimers();
+    var po = { method: "square_invoice", amountCents: info.paidTotalCents, fareCents: tot, tipCents: tip, at: now, auto: true, src: info.src, invoiceNo: info.invoiceNo };
+    meterWrite(rideUrl(M.code), "PATCH", Object.assign(M.endSaved === false ? meterEndFields(M) : {}, { paymentStatus: "paid_other", paidVia: "square_invoice", invoiceStatus: "PAID", prepaidInvoiceNo: info.invoiceNo,
+      balanceDueCents: 0, paidOtherCents: info.paidTotalCents, tipCents: tip, tipPending: tip == null ? true : null, receiptUrl: info.receiptUrl || null, paidAt: now, updatedAt: now }));
+    meterIndexPatch(M, "paid_other", { paymentStatus: "paid_other", paidVia: "square_invoice", invoiceStatus: "PAID", prepaidInvoiceNo: info.invoiceNo, paidOther: po });
+    var wk = { paymentStatus: "paid_other", paidVia: "square_invoice", invoiceStatus: "PAID", prepaidInvoiceNo: info.invoiceNo, payMethod: "invoice", balanceDueCents: 0, tipCents: tip, tipPending: tip == null ? true : null };
+    if (sub != null) { wk.fareSub = sub; wk.fareTax = tax; wk.fareTotal = tot; wk.commissionCents = com; }
+    meterUpdatePayWeek(M, wk);
+    meterNoteFlush(M);
+  }
+  function endPaidSettle(M) { /* v2.0m-dy: true = closed out as paid */
+    if (!M || M.status !== "ended" || M.prepaid || M.payChk === "fin") return false;
+    var P = M.pay || {};
+    if ((P.status && P.status !== "unpaid") || (M.link && (M.link.url || M.link.id))) return false; /* a pay link is open or a payment is recorded: unchanged */
+    var info = endSquarePaid(M);
+    if (!info) return false;
+    meterFinishSquarePaid(M, info, Date.now());
+    render();
+    return true;
+  }
+  var END_PAID_WAIT_MS = 8000;
+  function endPaidRecheck(M, then) { /* v2.0m-dy: fresh Worker read of THIS ride's invoice at close-out (no cache) */
+    var r = null; try { r = schedFind(M.schedId); } catch (e) { r = null; }
+    var tk = ""; try { tk = qToken(); } catch (e2) { tk = ""; }
+    if (!M || M.status !== "ended" || !r || !tk || !invNorm(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || "")) { if (then) then(false); return Promise.resolve(false); }
+    M.payChk = "busy"; render();
+    var done = false;
+    var fin = function () { if (done) return; done = true; if (M.payChk === "busy") M.payChk = "done"; var ok = state.meter === M && endPaidSettle(M); if (!ok && state.meter === M) render(); if (then) then(ok); return ok; };
+    setTimeout(fin, END_PAID_WAIT_MS);
+    return verInvFetch([M.schedId]).then(fin, fin);
+  }
+  if (typeof window !== "undefined") window.__pcsEndPaid = { info: endSquarePaid, settle: endPaidSettle, recheck: endPaidRecheck };
   /* v75v: Prepaid (Square invoice) ride: straight to Paid, zero charge, no QR / card prompt. */
   function meterFinishPrepaid(M, now) {
     var pp = M.prepaid, inv = pp.invoiceNo || "";
@@ -17038,6 +17117,9 @@
   function meterPayNow() {
     var M = state.meter;
     if (!M || M.status !== "ended" || state.meterBusy) return;
+    if (M.payChk === "busy") return; /* v2.0m-dy: still asking Square */
+    if (endPaidSettle(M)) return; /* v2.0m-dy: Square already shows it paid: no second charge */
+    if (M.schedId && !M.payChk2) { M.payChk2 = true; endPaidRecheck(M, function (ok) { if (!ok && state.meter === M && M.status === "ended") meterPayNow(); }); return; } /* v2.0m-dy: one fresh check before any link */
     state.meterBusy = "Making the payment code…";
     state.meterError = "";
     render();
@@ -17944,6 +18026,15 @@
         '<button class="btn" type="button" id="meter-note-save">Save note</button><p class="fine" id="meter-note-msg" role="status">' + esc(state.meterNoteMsg || "") + "</p>" +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
         "</section>");
+      if (P.squareInvoicePaid) return ( /* v2.0m-dy: paid on Square before End ride. No $ on an invoiced ride (v2.0l r3) */
+        '<section id="meter-paid">' + meterTestTag(M) +
+        '<p class="tag">Ride ' + esc(M.code) + "</p>" +
+        '<p class="meter-paid" id="meter-paid-amount">Paid: Square verified</p>' +
+        '<p class="meter-sub" id="meter-paid-inv">Invoice #' + esc(rideInvoiceDisplayNo(P.invoiceNo)) + "</p>" +
+        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider. Fare, tax and tip are saved from Square.</p>' +
+        (P.receiptUrl ? '<p class="fine"><a id="meter-paid-receipt" href="' + esc(P.receiptUrl) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "") +
+        '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
+        "</section>");
       if (P.prepaid) return ( /* v75v */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
@@ -17972,6 +18063,7 @@
     }
     if (meterKindOf(M) === "comparison") { setTimeout(function () { if (state.meter === M && M.status === "ended") { cmpFinish(M, Date.now()); meterSave(); meterStopTimers(); meterClear(); } }, 0); return ""; } /* v2.0m-e: an old ended Comparison ride saves and closes */
     /* v2.0m-cq: already paid (Square / cash on the board): no Pay now, no Mark paid, no "Rider didn't pay". Finish = the same Done as after a payment. */
+    if (M.schedId && M.payChk !== "fin" && endSquarePaid(M) && !(P.status && P.status !== "unpaid") && !(M.link && (M.link.url || M.link.id))) { setTimeout(function () { if (state.meter === M) endPaidSettle(M); }, 0); return '<section id="meter-ended"><h2>Ride ended</h2><p class="meter-sub" role="status">Paid on Square. Closing out…</p></section>'; } /* v2.0m-dy */
     var paidInfo = meterEndedPaidInfo(M);
     if (paidInfo) return (
       '<section id="meter-ended-paid">' + meterTestTag(M) +
@@ -18015,6 +18107,7 @@
               (navigator.share ? '<button class="btn secondary" type="button" id="meter-share">Share link</button>' : "") + "</div>"
             : "") +
           "</div>"
+        : M.payChk === "busy" ? '<p class="lede" id="meter-pay-check" role="status">Checking Square for a payment…</p>' /* v2.0m-dy: no Pay now until Square answers */
         : '<button class="btn ' + (M.riderCard ? "secondary" : "meter-big") + '" type="button" id="meter-pay"' + (state.meterBusy ? " disabled" : "") + ">" + (M.riderCard ? "Use the pay QR instead" : "Pay now") + "</button>") +
       (M.viewToken ? '<button class="btn ghost" type="button" id="meter-show-rider">Show rider meter</button>' : "") +
       (state.meterOtherOpen ? meterOtherHtml(M)
