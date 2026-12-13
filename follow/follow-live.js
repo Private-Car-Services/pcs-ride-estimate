@@ -55,7 +55,17 @@
       "#fl-soon.in{transform:translateY(0);opacity:1}#fl-soon b{display:block;font-size:20px;line-height:1.2;font-weight:900}#fl-soon small{display:block;font-size:13px;font-weight:700;margin-top:1px}" +
       ".fl-msg{background:#f0fdf4;color:#0b3d23;border:3px solid #2e9d4f;border-radius:16px;padding:14px}.fl-msg p{color:#0b3d23}.fl-msg .tag{color:#0b3d23;font-weight:900;font-size:20px}" +
       ".fl-rate-col{display:flex;flex-direction:column;align-items:center;flex:none;max-width:48%}.fl-stars{margin:4px 0 0;font-size:14px;line-height:1.15;text-align:center;font-weight:800;color:#0b3d23;white-space:nowrap}.fl-star-empty{opacity:.3;filter:grayscale(1)}" +
-      ".fl-share{display:block;width:auto;margin:12px auto 0;padding:8px 18px;min-height:44px;box-sizing:border-box;text-align:center;background:#bef1c6;border:2px solid #2e9d4f;border-radius:999px;color:#0b6b3a;font-size:19px;font-weight:900;text-decoration:none;cursor:pointer}#fl-share[hidden]{display:none}.fl-share-note{margin:6px 0 0;text-align:center;font-size:13px;font-weight:700;color:#e8f5ea}";
+      ".fl-share{display:block;width:auto;margin:12px auto 0;padding:8px 18px;min-height:44px;box-sizing:border-box;text-align:center;background:#bef1c6;border:2px solid #2e9d4f;border-radius:999px;color:#0b6b3a;font-size:19px;font-weight:900;text-decoration:none;cursor:pointer}#fl-share[hidden]{display:none}.fl-share-note{margin:6px 0 0;text-align:center;font-size:13px;font-weight:700;color:#e8f5ea}" +
+      /* arrived pop-up (Matthew 12/12): centered modal, dimmed ride screen, bold text, one OK button */
+      "#fl-near,#fl-arrived{position:fixed;inset:0;z-index:2500;background:rgba(5,14,28,.72);display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box}" +
+      "#fl-near .box,#fl-arrived .box{background:#f0fdf4;color:#0b3d23;border:4px solid #2e9d4f;border-radius:20px;max-width:460px;width:100%;padding:26px 20px 22px;text-align:center;box-shadow:0 12px 36px rgba(0,0,0,.45);box-sizing:border-box}" +
+      "#fl-near .box{position:relative;background:#FFD60A;padding:48px 52px 26px}" +
+      "#fl-arrived .box{background:#B9F0B0}" +
+      "#fl-near b,#fl-arrived b{display:block;font-size:36px;line-height:1.15;font-weight:900;color:#0b3d23}" +
+      "#fl-arrived .sub{display:block;margin-top:10px;font-size:22px;line-height:1.25;font-weight:800;color:#0b3d23}" +
+      "#fl-near button,#fl-arrived button{display:block;width:100%;margin:22px 0 0;min-height:64px;padding:12px 10px;border:3px solid #0b6b3a;border-radius:14px;background:#0b6b3a;color:#fff;font-size:26px;font-weight:900;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}" +
+      "@media (max-width:380px){#fl-near b,#fl-arrived b{font-size:32px}#fl-near button,#fl-arrived button{font-size:23px}}" +
+      "#fl-near button.x{position:absolute;top:6px;right:6px;width:44px;height:44px;min-height:0;margin:0;padding:0;border:2px solid #0b6b3a;border-radius:50%;background:#fff;color:#0b3d23;font-size:26px;line-height:1;font-weight:900}";
     document.head.appendChild(st);
   }
   function message(title, body, final, keepPr) {
@@ -654,6 +664,8 @@
     setText("fl-upd", !live ? (done ? "The car stopped sharing its location at the end of the ride." : "The car shows on the map once your driver heads out.")
       : age < 0 ? "Waiting for the first update from the car\u2026" : age <= 20 ? "Live \u00b7 updated just now" : age < 600 ? "Your driver is navigating. Location updates shortly." : "Last update " + (age < 60 ? age + " s" : Math.floor(age / 60) + " min") + " ago");
     track(d); soonCheck(d, now); bigBox(d, now, live);
+    try { arrivedCheck(d); } catch (e) {} /* arrived pop-up */
+    try { nearCheck(d, now); } catch (e) {} /* about-to-arrive pop-up */
     draw(d, showCar);
     try { postRide(d); } catch (e) {} /* v2.0m-bz */
   }
@@ -722,6 +734,99 @@
     if (!el) return;
     if (now) { if (el.parentNode) el.parentNode.removeChild(el); return; }
     el.className = ""; setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 500);
+  }
+  /* ---------- arrived pop-up (Matthew 12/12, client report: the arrived alert was too small and gone in about 30 s) ----------
+     When the ride status is "arrived" (driver at the pickup), a centered pop-up over a dimmed ride screen says
+     "Your driver has arrived", in bold, with one button "OK, I see my driver". The only way to close it is that button:
+     no timer, no tap outside, and it stays up if the ride moves on (picked up, completed). The OK is remembered on this
+     phone for this link and trip (localStorage, sessionStorage if blocked), so it does not come back after OK or a reload.
+     If the page opens when the ride is already past arrival (picked up / completed) and arrival was never seen on this
+     phone, no pop-up. A short repeating vibration where the phone supports it (Android); iPhone Safari has none. No sound.
+     The OK is kept on the rider's phone only; nothing is sent to the driver. */
+  var ARR_KEY = "pcs-fl-arrived-v1:", ARR_VIBE = [400, 200, 400, 200, 400];
+  function arrKey(d) { var n = num(d && d.tripN); return token + (n !== null && n >= 1 ? ":t" + Math.round(n) : ""); }
+  function arrGet(k) {
+    S.arr = S.arr || {};
+    if (S.arr[k]) return S.arr[k];
+    var st = soonStore(); try { var v = st && st.getItem(ARR_KEY + k); if (v === "seen" || v === "ok") { S.arr[k] = v; return v; } } catch (e) {}
+    return "";
+  }
+  function arrSet(k, v) { S.arr = S.arr || {}; S.arr[k] = v; var st = soonStore(); try { if (st) st.setItem(ARR_KEY + k, v); } catch (e) {} }
+  function arrivedCheck(d) {
+    if (!d || typeof d !== "object") return;
+    var st = String(d.status || ""), k = arrKey(d), v = arrGet(k);
+    if (v === "ok") return;
+    if (st === "arrived") { if (v !== "seen") arrSet(k, "seen"); arrivedShow(k); return; }
+    if (v === "seen" && /^(picked_up|completed)$/.test(st)) arrivedShow(k); /* ride moved on before OK: stays until OK */
+  }
+  function arrivedShow(k) {
+    if ($("fl-arrived")) return;
+    nearRemove(k); /* arrival while pop-up 1 is up: pop-up 2 replaces it */
+    style();
+    var el = document.createElement("div");
+    el.id = "fl-arrived"; el.setAttribute("data-key", k);
+    el.innerHTML = '<div class="box" role="alertdialog" aria-modal="true" aria-labelledby="fl-arrived-t">' +
+      '<b id="fl-arrived-t">Your driver has arrived</b>' +
+      '<button type="button" id="fl-arrived-ok">OK</button></div>';
+    el.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (!t || t.id !== "fl-arrived-ok") return; /* tap outside does nothing */
+      arrSet(el.getAttribute("data-key") || k, "ok");
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+    document.body.appendChild(el);
+    try { if (window.navigator && typeof window.navigator.vibrate === "function") window.navigator.vibrate(ARR_VIBE); } catch (e) {}
+    try { var b = $("fl-arrived-ok"); if (b && b.focus) b.focus({ preventScroll: true }); } catch (e2) {}
+  }
+  /* ---------- about-to-arrive pop-up (Matthew 12/12) ----------
+     Pop-up 1: while the driver is on the way to the pickup and the tracker's ETA to the pickup is 2 min or less
+     (the shared ETA counted down from when it was sent), a centered pop-up in the same style as the arrived pop-up says
+     "Your driver is about to arrive", on a yellow box, with no OK button and a simple X in its upper-right corner that closes it.
+     Nothing else closes it: no timer, no tap outside. If it is not closed, it stays up until the driver arrives and the
+     arrived pop-up replaces it. Once per link and trip, remembered on this phone. Vibrates once when it shows, same pattern as the arrived pop-up. The "Arriving shortly" banner is unchanged. Nothing is sent anywhere. */
+  var NEAR_KEY = "pcs-fl-near-v1:", NEAR_MIN = 2;
+  function nearGet(k) {
+    S.near = S.near || {};
+    if (S.near[k]) return S.near[k];
+    var st = soonStore(); try { var v = st && st.getItem(NEAR_KEY + k); if (v === "seen" || v === "ok") { S.near[k] = v; return v; } } catch (e) {}
+    return "";
+  }
+  function nearSet(k, v) { S.near = S.near || {}; S.near[k] = v; var st = soonStore(); try { if (st) st.setItem(NEAR_KEY + k, v); } catch (e) {} }
+  function nearRemove(k) {
+    var el = $("fl-near"); if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (nearGet(k) === "seen") nearSet(k, "ok");
+  }
+  function nearDue(d, now) {
+    var e = d.eta; if (!e || typeof e !== "object" || e.to === "dest") return false;
+    var mn = num(e.min); if (mn === null) return false;
+    var eAt = num(d.etaAt) || num(d.updatedAt) || now;
+    if (now - eAt > 180000) return false;
+    return mn - Math.max(0, now - eAt) / 60000 <= NEAR_MIN;
+  }
+  function nearCheck(d, now) {
+    if (!d || typeof d !== "object") return;
+    var st = String(d.status || ""), k = arrKey(d), v = nearGet(k);
+    if (v === "ok") return;
+    if (st !== "on_way") { if (st === "arrived") nearRemove(k); return; }
+    if ($("fl-arrived")) return;
+    if (v === "seen" || nearDue(d, now)) { if (v !== "seen") nearSet(k, "seen"); nearShow(k); }
+  }
+  function nearShow(k) {
+    if ($("fl-near")) return;
+    style();
+    var el = document.createElement("div");
+    el.id = "fl-near"; el.setAttribute("data-key", k);
+    el.innerHTML = '<div class="box" role="alertdialog" aria-modal="true" aria-labelledby="fl-near-t">' +
+      '<button type="button" class="x" id="fl-near-x" aria-label="Close">\u00d7</button>' +
+      '<b id="fl-near-t">Your driver is about to arrive</b></div>';
+    el.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (!t || t.id !== "fl-near-x") return; /* tap outside does nothing */
+      nearSet(el.getAttribute("data-key") || k, "ok");
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+    document.body.appendChild(el);
+    try { if (window.navigator && typeof window.navigator.vibrate === "function") window.navigator.vibrate(ARR_VIBE); } catch (e) {} /* same pattern as the arrived pop-up, once when it shows */
   }
   function prLate(d, now) { /* v2.0m-ca pure (tested): completed, past the 30 min live view, still inside the 48 h after-ride window */
     if (!d || typeof d !== "object" || String(d.status || "") !== "completed") return false;
