@@ -2889,9 +2889,14 @@
     return d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate());
   }
 
+  /* v2.0m-dj (Matthew 12/11: the driver map freezes on a ride): chicagoParts / chiDay / ymdChicago / the HOS day math built a NEW
+     Intl.DateTimeFormat on every call, many times per GPS fix and per tick (chicagoToday from the miles row, presence, folDriverTick,
+     trkNote). Building a time-zone formatter is the slow part (top app function in the CPU profile of a long drive); formatting
+     with an existing one gives the exact same text. One formatter per option set, made once and reused. */
+  function chiFmt(key, loc, opts) { var c = chiFmt.c || (chiFmt.c = {}); return c[key] || (c[key] = new Intl.DateTimeFormat(loc, opts)); }
   function chicagoParts(when) {
     var parts = {};
-    new Intl.DateTimeFormat("en-US", {
+    chiFmt("parts", "en-US", {
       timeZone: "America/Chicago",
       year: "numeric",
       month: "2-digit",
@@ -2967,7 +2972,7 @@
     var ms = chicagoWallToMs(dateStr, "12:00");
     if (!isFinite(ms)) return -1;
     var map = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-    var wd = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "short" }).format(new Date(ms));
+    var wd = chiFmt("wd", "en-US", { timeZone: "America/Chicago", weekday: "short" }).format(new Date(ms));
     return map[wd] != null ? map[wd] : -1;
   }
 
@@ -3942,8 +3947,8 @@
     offl.forEach(function (o) { if (o[1] - o[0] >= rh && o[1] <= now) note(o[1], o[1] - o[0]); });
     return out;
   }
-  function dlToday() { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
-  function chiDay(t) { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Number(t) || 0)); } /* v2.0h */
+  function dlToday() { return chiFmt("ymd", "en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
+  function chiDay(t) { return chiFmt("ymd", "en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Number(t) || 0)); } /* v2.0h */
   /* v2.0i (Harry r4 merge blocker): the driver CONFIRMS the vehicle at the login gate first (profile car, another assigned plate or a
      rental). dlPlate() = that confirmed plate for this login + Chicago day, else the profile plate; the day rule, postTripSince(Any),
      preTripLatest and dvirBlock all key off dlPlate(), so they follow the chosen vehicle. Cleared on every login / logout. */
@@ -4454,7 +4459,7 @@
       c.forEach(function (r) { if (ok(r) && (!best || Number(r.at) > Number(best.at))) best = r; }); }); });
     return best;
   }
-  function dlYmd(ms) { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); }
+  function dlYmd(ms) { return chiFmt("ymd", "en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); }
   /* v76h: start of the shift the driver is in now = the open shift's start, else the login time (same rule Log out uses) */
   function currentShiftSince() {
     var open = !state.milesNeedStart && !!(todayMilesRow() || readShift()), since = 0;
@@ -4489,7 +4494,7 @@
     if (ROLE !== "driver" || !signedIn()) return false;
     try { if (driverMidRide() || meterActive()) return false; } catch (e) { return false; }
     var today = chicagoToday(), loginAt = 0; try { loginAt = Number(localStorage.getItem("pcs-login-at")) || 0; } catch (e) {}
-    var loginDay = loginAt > 0 ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(loginAt)) : "";
+    var loginDay = loginAt > 0 ? chiFmt("ymd", "en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(loginAt)) : "";
     try { reopenAutoClosedShift(); } catch (e) {} /* v76c: repair a shift the old gate closed while it was still going */
     try { if (continuingShift()) return false; } catch (e) {} /* v76c: an open shift carries across midnight / reload until post-trip */
     var map = readMilesLocal(), closedAny = false;
@@ -5447,10 +5452,10 @@
   /* v77.2: start (ms) of the Cycle window = midnight America/Chicago, (days - 1) calendar days before today. DST-safe. */
   function hosCycleWindowStart(now, days) {
     days = Math.max(1, Math.round(Number(days) || 8));
-    var parts = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(now)).forEach(function (x) { parts[x.type] = x.value; });
+    var parts = {}; chiFmt("ymdUS", "en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(now)).forEach(function (x) { parts[x.type] = x.value; });
     var y = +parts.year, mo = +parts.month, d = +parts.day - (days - 1);
     var guess = Date.UTC(y, mo - 1, d, 6, 0, 0); /* CST midnight = 06:00 UTC; CDT = 05:00 UTC */
-    var off = function (t) { var q = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hourCycle: "h23", hour: "2-digit", day: "2-digit" }).formatToParts(new Date(t)).forEach(function (x) { q[x.type] = x.value; }); return q; };
+    var off = function (t) { var q = {}; chiFmt("hd", "en-US", { timeZone: "America/Chicago", hourCycle: "h23", hour: "2-digit", day: "2-digit" }).formatToParts(new Date(t)).forEach(function (x) { q[x.type] = x.value; }); return q; };
     var q = off(guess); if (+q.hour === 1) guess -= 3600000; /* CDT: 06:00 UTC is 1 AM local */
     return guess;
   }
@@ -11168,9 +11173,25 @@
     return here;
   }
   /* Project a point onto the route. mi = miles from the start of the line to that projection. */
+  /* v2.0m-dj (Matthew 12/11: the driver map freezes on a ride): every GPS fix repainted the turn banner (twice with the full-screen copy),
+     and each paint projected the car AND every step already passed back onto the WHOLE route line (navPickStep, navCueMiles, from step 0
+     each time). Passed steps never move, so that work grew with every turn driven and with the length of the route, until a fix took
+     hundreds of ms on the phone (the gpslag "age" climbed ~0.5-2 s). Same numbers as before: a projection of the same point on the same
+     line is kept, so a step is projected once per route and the car once per fix. Display only; nothing is stored or sent. */
+  var navPrjMemo = { line: null, len: 0, cur: {}, prev: {}, n: 0 };
   function navProject(line, lat, lng) {
     if (!line || !line.length || !isFinite(lat) || !isFinite(lng)) return null;
     if (line.length === 1) return { mi: 0, off: haversineMi(lat, lng, line[0][0], line[0][1]) };
+    var pm = navPrjMemo;
+    if (pm.line !== line || pm.len !== line.length) { pm = navPrjMemo = { line: line, len: line.length, cur: {}, prev: {}, n: 0 }; }
+    var mk = lat + "," + lng, hit = pm.cur[mk] || pm.prev[mk];
+    if (hit) { if (!pm.cur[mk]) { pm.cur[mk] = hit; pm.n += 1; } return { mi: hit.mi, off: hit.off }; }
+    var res = navProjectRaw(line, lat, lng);
+    pm.cur[mk] = res; pm.n += 1;
+    if (pm.n >= 300) { pm.prev = pm.cur; pm.cur = {}; pm.n = 0; } /* two generations: steps used every fix stay, old car spots drop */
+    return { mi: res.mi, off: res.off };
+  }
+  function navProjectRaw(line, lat, lng) {
     var bestOff = Infinity, bestAlong = 0, acc = 0, i, cos = Math.cos(lat * Math.PI / 180) * 69.172;
     for (i = 1; i < line.length; i += 1) {
       var a = line[i - 1], b = line[i];
@@ -21759,7 +21780,7 @@
     try { if (liveMap && liveMap._loaded) liveMap.fire("moveend"); } catch (e) {}
   }
   function navFollowPan(ll) {
-    if (!liveMap || !liveMap._loaded || navMode() !== "follow") return;
+    if (!liveMap || !liveMap._loaded || (navMode() !== "follow" && !nav.fitFollow)) return;
     if (nav.touchAt && Date.now() - nav.touchAt < NAV_IDLE_MS) return;
     try {
       var sz = liveMap.getSize(), c = liveMap.latLngToContainerPoint(ll);
@@ -22024,10 +22045,14 @@
       var d = document.createElement("div");
       d.className = "nav-toggle";
       d.style.cssText = "position:absolute;bottom:40px;right:8px;z-index:1000;display:flex;gap:6px";
-      var bs = "width:auto;min-height:0;margin:0;padding:6px 12px;border-radius:999px;border:2px solid #fff;background:#20371d;color:#cdeccd;font-weight:800;font-size:14px;box-shadow:0 1px 4px rgba(0,0,0,.4)";
-      d.innerHTML = '<button type="button" id="map-orient-toggle" style="' + bs + '"></button><button type="button" id="map-mode-toggle" style="' + bs + '"></button>';
+      /* v2.0m-dj (Matthew 12/12): three buttons now (Heading up, Follow, Full route); on a narrow phone they use tighter padding so they clear the speed box */
+      var narrow = stage.clientWidth > 0 && stage.clientWidth < 430;
+      if (narrow) d.style.gap = "4px";
+      var bs = "width:auto;min-height:0;margin:0;padding:" + (narrow ? "6px 7px" : "6px 12px") + ";border-radius:999px;border:2px solid #fff;background:#20371d;color:#cdeccd;font-weight:800;font-size:" + (narrow ? "13px" : "14px") + ";box-shadow:0 1px 4px rgba(0,0,0,.4)";
+      d.innerHTML = '<button type="button" id="map-orient-toggle" style="' + bs + '"></button><button type="button" id="map-mode-toggle" style="' + bs + '"></button><button type="button" id="map-full-toggle" style="' + bs + '"></button>'; /* v2.0m-dj: "Full route" kept beside "Follow" (Matthew 12/12) */
       ["click", "touchstart", "pointerdown", "mousedown", "wheel"].forEach(function (ev) { d.addEventListener(ev, function (e) { e.stopPropagation(); }, { passive: ev !== "click" }); });
-      d.querySelector("#map-mode-toggle").addEventListener("click", function () { navSetMode(navMode() === "follow" ? "route" : "follow"); });
+      d.querySelector("#map-mode-toggle").addEventListener("click", function () { navSetMode("follow"); }); /* v2.0m-dj: Follow = follow the car */
+      d.querySelector("#map-full-toggle").addEventListener("click", function () { navSetMode("route"); }); /* v2.0m-dj: Full route turns Follow off */
       d.querySelector("#map-orient-toggle").addEventListener("click", function () { try { localStorage.setItem(navTestLeg() ? NAVTEST_ORIENT_KEY : NAV_ORIENT_KEY, navOrient() === "heading" ? "north" : "heading"); } catch (e) {} navApplyOrient(); navToggleSync(); });
       stage.appendChild(d);
       /* v72x (Matthew, Uber-style): round Re-center arrow on the right; shows whenever the map is not following you */
@@ -22050,7 +22075,9 @@
   try { if (!localStorage.getItem("pcs-map-orient-v73")) { localStorage.removeItem(NAV_ORIENT_KEY); localStorage.setItem("pcs-map-orient-v73", "1"); } } catch (e) {}
   function navOrient() {
     if (navTestLeg()) { try { return localStorage.getItem(NAVTEST_ORIENT_KEY) === "north" ? "north" : "heading"; } catch (e) { return "heading"; } } /* v75y test flag: heading-up by default */
-    try { return localStorage.getItem(NAV_ORIENT_KEY) === "heading" ? "heading" : "north"; } catch (e) { return "north"; }
+    /* v2.0m-dj (Matthew 12/11): a choice the driver made is kept on the device; with no choice yet, Heading up while driving a ride */
+    try { var o = localStorage.getItem(NAV_ORIENT_KEY); if (o === "heading" || o === "north") return o; } catch (e) {}
+    try { return navRideOn() ? "heading" : "north"; } catch (e) { return "north"; }
   }
   function navApplyOrient() {
     if (!liveMap) return;
@@ -22062,7 +22089,10 @@
       if (!box.__navRot) { box.__navRot = { css: box.getAttribute("style") || "" }; }
       box.style.position = "absolute"; box.style.width = D + "px"; box.style.height = D + "px";
       box.style.left = Math.round((W - D) / 2) + "px"; box.style.top = Math.round((H - D) / 2) + "px";
-      box.style.transform = "rotate(" + (-Math.round(nav.heading || 0)) + "deg)";
+      /* v2.0m-dj: turn the map smoothly (shortest way, eased over ~0.8 s) instead of snapping once a fix */
+      var wantR = -Math.round(nav.heading || 0), curR = box.__navRot.deg == null ? wantR : box.__navRot.deg;
+      curR += (((wantR - curR) % 360) + 540) % 360 - 180; box.__navRot.deg = curR;
+      box.style.transition = "transform .8s linear"; box.style.transform = "rotate(" + curR + "deg)";
       if (box.__navRot.D !== D) { box.__navRot.D = D; try { liveMap.invalidateSize(false); } catch (e) {} }
     } else if (box.__navRot) {
       box.setAttribute("style", box.__navRot.css); box.__navRot = null;
@@ -22071,9 +22101,15 @@
   }
   function navToggleSync() {
     var o = document.getElementById("map-orient-toggle");
-    if (o) { var hu = navOrient() === "heading"; o.textContent = hu ? "Heading up" : "North up"; /* v73: plain labels (raster street names read upside down in Heading up) */ o.setAttribute("aria-label", hu ? "Map turns with your direction of travel. Tap for North up" : "North up. Tap for direction of travel"); o.setAttribute("data-orient", navOrient()); }
+    if (o) { var hu = navOrient() === "heading"; o.textContent = hu ? "Heading up" : "North up"; o.style.background = hu && navMode() === "follow" ? "#2e9d4f" : "#20371d"; o.style.color = hu && navMode() === "follow" ? "#fff" : "#cdeccd"; /* v73: plain labels (raster street names read upside down in Heading up) */ o.setAttribute("aria-label", hu ? "Map turns with your direction of travel. Tap for North up" : "North up. Tap for direction of travel"); o.setAttribute("data-orient", navOrient()); }
     var b = document.getElementById("map-mode-toggle");
-    if (b) { var f = navMode() === "follow"; b.textContent = f ? "Full route" : "Follow"; b.setAttribute("aria-label", f ? "Show the full route" : "Follow my position"); b.setAttribute("data-mode", navMode()); }
+    if (b) { var f = navMode() === "follow"; b.textContent = "Follow"; b.setAttribute("aria-pressed", f ? "true" : "false"); b.setAttribute("aria-label", f ? "Following your position. Tap to see you and the next stop" : "Showing you and the next stop. Tap to follow your position"); b.setAttribute("data-mode", navMode());
+      /* v2.0m-dj (Matthew 12/11): "Follow" is lit (white on green) while the map follows the car, dim while it shows the car + next stop */
+      b.style.background = f ? "#2e9d4f" : "#20371d"; b.style.color = f ? "#fff" : "#9fb59f"; }
+    var fr = document.getElementById("map-full-toggle");
+    if (fr) { var rt = navMode() === "route"; fr.textContent = "Full route"; fr.setAttribute("aria-pressed", rt ? "true" : "false"); fr.setAttribute("aria-label", rt ? "Showing the full route to the next stop. Tap Follow to follow your position" : "Show the full route to the next stop"); fr.setAttribute("data-mode", navMode());
+      /* v2.0m-dj (Matthew 12/12): "Full route" is lit green while the map shows the full route, dim in Follow */
+      fr.style.background = rt ? "#2e9d4f" : "#20371d"; fr.style.color = rt ? "#fff" : "#9fb59f"; }
   }
   /* v72x: Re-center = back to Follow at street zoom on the car, right now */
   function navRecenter() {
@@ -22094,12 +22130,59 @@
     if (!force && nav.touchAt && Date.now() - nav.touchAt < NAV_IDLE_MS) return; /* driver is panning/zooming: leave it */
     var here = isFinite(state.hereLat) && isFinite(state.hereLng) ? [+state.hereLat, +state.hereLng] : null;
     if (navMode() === "follow" && here) {
+      nav.fitFollow = false; nav.fitKey = "";
       var z = liveMap.getZoom && liveMap._loaded ? liveMap.getZoom() : 0;
       /* v72x: only set the view when the zoom is wrong (first time / after Full route); otherwise the glide pans */
       if (!(z >= 16 && z <= 18) || force) liveMap.setView(here, z >= 16 && z <= 18 ? z : NAV_ZOOM, { animate: false });
       else if (!glide.raf) navFollowPan(window.L.latLng(here[0], here[1]));
-    } else fitDriverBoard(nav.lastBounds);
+    } else if (!navTripFit(here, force)) { nav.fitFollow = false; fitDriverBoard(nav.lastBounds); }
     navApplyOrient();
+  }
+  /* v2.0m-dj (Matthew 12/11, 0.5 mi from the pickup the map showed Egypt to Augusta Pines: fitDriverBoard caps the zoom at 13).
+     On a ride (pickup nav or meter with a destination), the non-Follow view shows ONLY the car and the next stop, tight, zoom 15-17,
+     so the street names next to the car stay readable. If the stop is too far for zoom 15, it stays at 15 north-up and follows the
+     car smoothly (same per-frame pan as Follow). The camera is only moved when the car nears the edge, the stop changes, or it can
+     zoom in a step: no refit every second (that made the arrow look like it jumped). Display only. */
+  var NAV_FIT_MIN_Z = 15, NAV_FIT_MAX_Z = 17;
+  function navNextStop() {
+    try { var t = schedNavTrip(), R = schedNavRoute; if (t && R && R.id === t.id && R.to && isCoord(R.to.lat) && isCoord(R.to.lng)) return [+R.to.lat, +R.to.lng]; } catch (e) {}
+    try { var M = state.meter; if (M && M.status === "running") { var p = M.stop && !M.stopDone ? M.stop : M.dest; if (p && isCoord(p.lat) && isCoord(p.lng)) return [+p.lat, +p.lng]; } } catch (e) {}
+    return null;
+  }
+  function navRemainLine(here, stop) {
+    var pts = [[here[0], here[1]]], line = null;
+    try { var t = schedNavTrip(), R = schedNavRoute; if (t && R && R.id === t.id && R.line && R.line.length > 1) line = R.line; } catch (e) {}
+    if (!line) { try { var M = state.meter; if (M && M.status === "running" && meterRoute && meterRoute.line && meterRoute.line.length > 1) line = meterRoute.line; } catch (e) {} }
+    if (line) {
+      var k2 = Math.cos(here[0] * Math.PI / 180), i, d, best = -1, bd = Infinity;
+      for (i = 0; i < line.length; i++) { d = Math.pow(line[i][0] - here[0], 2) + Math.pow((line[i][1] - here[1]) * k2, 2); if (d < bd) { bd = d; best = i; } }
+      var end = line.length - 1, bs = Infinity, bj = -1;
+      for (i = best; i < line.length; i++) { d = Math.pow(line[i][0] - stop[0], 2) + Math.pow((line[i][1] - stop[1]) * k2, 2); if (d < bs) { bs = d; bj = i; } }
+      if (bj >= best) end = bj; /* stop at the next stop when the line goes on past it (via a stop to the drop-off) */
+      if (bd < 0.000001) for (i = best; i <= end; i++) pts.push([+line[i][0], +line[i][1]]); /* car on the line (~110 m): include the road ahead */
+    }
+    pts.push([stop[0], stop[1]]);
+    return pts;
+  }
+  function navTripFit(here, force) {
+    var on = false; try { on = ROLE === "driver" && navRideOn(); } catch (e) {}
+    if (!on || !here || !liveMap || !window.L) return false;
+    var L = window.L, car = L.latLng(here[0], here[1]), stop = navNextStop(), key = stop ? stop.join(",") : "-";
+    var pad = L.point(72, 72), z = NAV_FIT_MIN_Z, b = null;
+    /* v2.0m-dj (Matthew 12/12): Full route = the car plus the remaining route to the next stop (pickup, or drop-off / next stop once on board) */
+    if (stop) { b = L.latLngBounds(navRemainLine(here, stop)); try { z = Math.min(NAV_FIT_MAX_Z, liveMap.getBoundsZoom(b, false, pad)); } catch (e) { z = NAV_FIT_MIN_Z; } }
+    var follow = !stop || z < NAV_FIT_MIN_Z;
+    var loaded = !!liveMap._loaded, curZ = loaded ? liveMap.getZoom() : -1;
+    if (!force && loaded && nav.fitKey === key && nav.fitFollow === follow) {
+      if (follow) { if (curZ === NAV_FIT_MIN_Z) { if (!glide.raf) navFollowPan(car); return true; } }
+      else { var inner = null; try { inner = liveMap.getBounds().pad(-0.12); } catch (e) {} if (inner && inner.contains(car) && z <= curZ) return true; }
+    }
+    nav.fitKey = key; nav.fitFollow = follow; nav.programmatic = true;
+    try {
+      if (follow) liveMap.setView(car, NAV_FIT_MIN_Z, { animate: loaded && !force });
+      else liveMap.setView(b.getCenter(), Math.max(NAV_FIT_MIN_Z, z), { animate: loaded && !force });
+    } catch (e) {} finally { nav.programmatic = false; }
+    return true;
   }
   if (typeof window !== "undefined") setInterval(function () { /* auto-return to Follow after 10 s without touch */
     try { if (liveMap && nav.touchAt && Date.now() - nav.touchAt >= NAV_IDLE_MS && boardMapStillMounted()) { nav.touchAt = 0; nav.programmatic = true; try { navPlaceMap(nav.lastBounds, true); } finally { nav.programmatic = false; } } navRecenterSync(); } catch (e) {}
@@ -23264,7 +23347,7 @@
   function trkKey(id) { return "pcs-trk-" + id; }
   function trkRead(id) { try { return JSON.parse(localStorage.getItem(trkKey(id)) || "{}") || {}; } catch (e) { return {}; } }
   function trkDayStart(now) { var d = chicagoToday(), t = now; while (ymdChicago(t - 60000) === d) t -= 60000; return t - (t % 60000); }
-  function ymdChicago(ms) { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); }
+  function ymdChicago(ms) { return chiFmt("ymd", "en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); }
   var trkDS = { day: "", t0: 0 };
   function trkNote(lat, lng, now) {
     if (ROLE !== "driver" || !isFinite(lat) || !isFinite(lng)) return;
