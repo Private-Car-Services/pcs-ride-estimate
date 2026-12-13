@@ -10244,7 +10244,7 @@
   function schedBlocksMeter() { try { var t = schedTripNow(); if (t && t.id && t.phase !== "done") return true; var lk = rideLockRec(); return !!(lk && lk.k === "sched" && !state.meter); } catch (e) { return false; } } /* Harry: "Back to the list" keeps the sched lock -> still blocked */
   function rideInvoiceInfo(r, M) {
     r = r || {}; var pp = M && M.prepaid ? M.prepaid : null, q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
-    var no = String(r.prepaidInvoiceNo || r.invoiceNo || (q && (q.invoiceNumber || q.number)) || (pp && pp.invoiceNo) || "").replace(/^#/, "").trim();
+    var no = String(r.prepaidInvoiceNo || r.invoiceNo || (q && (q.invoiceNumber || q.number)) || (pp && pp.invoiceNo) || r.sqInvoiceNumber || "").replace(/^#/, "").trim(); /* v2.0m-dx: + sqInvoiceNumber */
     var paid = false, how = "";
     if (q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID")) { paid = true; how = "square"; }
     else if (pp && pp.squarePaid) { paid = true; how = "square"; }
@@ -10265,7 +10265,7 @@
     r = r || {};
     if ((M && M.prepaid) || r.prepaid === true) return "prepaid";
     var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
-    if (String(r.prepaidInvoiceNo || r.invoiceNo || (q && (q.number || q.invoiceNumber)) || "").trim()) return "invoiced";
+    if (String(r.prepaidInvoiceNo || r.invoiceNo || (q && (q.number || q.invoiceNumber)) || r.sqInvoiceNumber || "").trim()) return "invoiced"; /* v2.0m-dx: + sqInvoiceNumber */
     return "";
   }
   /* Display only. Keeps leading zeros. Strips one leading "Invoice #" or "#" so the line does not repeat them. */
@@ -10290,6 +10290,18 @@
      Unpaid only from Square status UNPAID, or a payState of "unpaid". A paymentStatus of "unpaid" is not that.
      invoice_pending, prepaid:true, invoiceStatus UNPAID, and a Square object that is merely not PAID are none of these.
      A shared invoice can be PAID while this ride is still invoice_pending: that ride stays unlabeled. */
+  function rideSqOf(r) { /* v2.0m-dx (Matthew 12/13: RB8NAY had no pay link): a row linked ONLY by sqInvoiceNumber borrows the link fields (number, status, pay / receipt URL) of a sibling row's sqInvoice with the SAME number. Link only: no amounts copied */
+    var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    if (q || !r || r.prepaidInvoiceNo || r.invoiceNo) return q;
+    var want = invNorm(r.sqInvoiceNumber || ""), list = (state && state.scheduledRides) || [];
+    if (!want) return null;
+    for (var i = 0; i < list.length; i += 1) {
+      var x = list[i], s = x && x.sqInvoice && typeof x.sqInvoice === "object" ? x.sqInvoice : null;
+      if (s && x.id !== r.id && invNorm(s.number || s.invoiceNumber || s.invoiceNo || "") === want) return { number: String(s.number || s.invoiceNumber || s.invoiceNo), status: s.status, paid: s.paid, public_url: s.public_url || s.publicUrl || s.payUrl || "", receipt_url: s.receipt_url || s.receiptUrl || "" };
+    }
+    return null;
+  }
+  function rideInvPayWord(r, M) { var s = rideSqOf(r || {}); return s && s !== (r && r.sqInvoice) ? ridePayWord(Object.assign({}, r, { sqInvoice: s }), M) : ridePayWord(r, M); } /* v2.0m-dx: invoice link text only; Pay now keeps ridePayWord */
   function ridePayWord(r, M) {
     r = r || {};
     var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
@@ -10358,7 +10370,7 @@
   }
   function rideCustomerPayUrl(r) {
     r = r || {};
-    var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    var q = rideSqOf(r); /* v2.0m-dx: sibling link when only sqInvoiceNumber */
     return String(r.invoicePayUrl || r.payUrl || (q && (q.public_url || q.publicUrl || q.payUrl)) || "");
   }
   function schedPickupStatusText(r) {
@@ -10398,13 +10410,13 @@
     if (live) return invoiceSlotBody(live.invoiceNo, live.pay, r, M, live.url, live.link);
     var no = rideInvoiceNoFrom(r, M);
     if (!no) return "";
-    var q = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    var q = rideSqOf(r); /* v2.0m-dx */
     var sqSt = String((q && q.status) || "").toUpperCase();
     var st = String(sqSt || r.invoiceStatus || "").toUpperCase();
     if (/PARTIAL|REFUND|CANCEL/.test(st)) return invoiceSlotBody(no, "", r, M);
     if (q && sqSt !== "UNPAID" && sqSt !== "PAID" && isFinite(+q.amountDueCents) && +q.amountDueCents > 0) return invoiceSlotBody(no, "", r, M);
     var w = "";
-    try { w = ridePayWord(r, M); } catch (e) { w = ""; }
+    try { w = rideInvPayWord(r, M); } catch (e) { w = ""; }
     if (w !== "paid" && w !== "unpaid") return invoiceSlotBody(no, "", r, M);
     var receipt = rideSquareHttps(r.receiptUrl || (q && (q.receipt_url || q.receiptUrl)) || "");
     var pay = rideSquareHttps(r.invoicePayUrl || r.payUrl || (q && (q.public_url || q.publicUrl || q.payUrl)) || "");
@@ -10677,7 +10689,7 @@
       state.scheduledError = "";
       state.scheduledLoadedAt = Date.now(); /* r13c */
       try { var meD = driverPresenceId(); verDiscFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meD && r.status !== "completed"; }).map(function (r) { return r.id; })); } catch (e) {} /* r3 D1 */
-      try { var meI = driverPresenceId(); verInvFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meI && r.status !== "completed" && r.status !== "cancelled" && r.status !== "canceled" && String(r.prepaidInvoiceNo || r.invoiceNo || "").replace(/\s+/g, ""); }).map(function (r) { return r.id; })); } catch (e) {} /* read-only worker invoice; canceled rows are not copied */
+      try { var meI = driverPresenceId(); verInvFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meI && r.status !== "completed" && r.status !== "cancelled" && r.status !== "canceled" && String(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || "").replace(/\s+/g, ""); /* v2.0m-dx: + sqInvoiceNumber */ }).map(function (r) { return r.id; })); } catch (e) {} /* read-only worker invoice; canceled rows are not copied */
       try { /* v73: PCS (God mode) canceled a scheduled ride assigned to me -> tell the driver once */
         var me = driverPresenceId();
         (rows || []).forEach(function (r) {
@@ -12477,9 +12489,9 @@
         try { boardNo = String(rideInvoiceNoFrom(r, onMeter ? M : null) || "").replace(/^#/, "").replace(/\s+/g, ""); } catch (eInv) { boardNo = ""; }
         if (/^\d{1,20}$/.test(boardNo)) {
           var boardPay = "";
-          try { boardPay = ridePayWord(r, onMeter ? M : null); } catch (ePay) { boardPay = ""; }
+          try { boardPay = rideInvPayWord(r, onMeter ? M : null); } catch (ePay) { boardPay = ""; }
           if (boardPay !== "paid" && boardPay !== "unpaid") boardPay = "";
-          var qShare = r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+          var qShare = rideSqOf(r); /* v2.0m-dx */
           var shareUrl = boardPay === "paid" ? rideSquareHttps(r.receiptUrl || (qShare && (qShare.receipt_url || qShare.receiptUrl)) || "") : boardPay === "unpaid" ? rideSquareHttps(rideCustomerPayUrl(r)) : "";
           share = { invoiceNo: boardNo, pay: boardPay, url: shareUrl };
         }
@@ -17033,7 +17045,9 @@
       /* v77 (Harry #5): /meter/link needs the Worker-signed fare: sign it here first (same fare the end-ride write saved) */
       var t = typeof qToken === "function" ? qToken() : "";
       if (!t || !M.fare || !(Number(M.fare.total) >= 0)) return null;
-      return v77Post("/ride/fare", { rideCode: M.code, fareCents: Math.round(Number(M.fare.total)), driverToken: t }).catch(function () { return null; });
+      var recQ = null; try { recQ = meterFareRec(M); } catch (eQ) { recQ = null; }
+      var signC = recQ && recQ.source === "quote" && !recQ.pending && recQ.total > 0 ? recQ.total : Math.round(Number(M.fare.total)); /* v2.0m-dx (Matthew 12/13: RB8NAY linked $68.20, quote $248.95): a quoted ride signs its fare of record (same total meterFareRec saves); metered / invoice / prepaid unchanged */
+      return v77Post("/ride/fare", { rideCode: M.code, fareCents: signC, driverToken: t }).catch(function () { return null; });
     }).then(function () {
       return meterPost("/meter/link", { rideCode: M.code, attempt: M.linkAttempt || 0 });
     }).then(function (data) {

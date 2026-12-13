@@ -294,6 +294,7 @@
   function normalizeCalendarRow(id, raw) {
     var row = normalizeCalendarRow0(id, raw), lk = row && calLinkOf(raw, row.id);
     if (lk) { row.linkGroup = lk.linkGroup; row.linkedIds = lk.linkedIds; } /* only on linked rows */
+    if (row && raw.sqInvoiceNumber != null && String(raw.sqInvoiceNumber).trim()) row.sqInvoiceNumber = String(raw.sqInvoiceNumber).trim(); /* v2.0m-dx: invoice number label only */
     return row;
   }
   function normalizeCalendarRow0(id, raw) {
@@ -425,7 +426,7 @@
     var m = (p && p.meter) || {}, sid = (p && p.scheduleId) || m.scheduleId || "", row = null;
     if (sid) (state.calendar || []).forEach(function (r) { if (r && r.id === sid) row = r; });
     var src = row || p || {}, q = src.sqInvoice && typeof src.sqInvoice === "object" ? src.sqInvoice : null;
-    var no = String(src.prepaidInvoiceNo || src.invoiceNo || (q && (q.invoiceNumber || q.number)) || "").replace(/^#/, "").trim();
+    var no = String(src.prepaidInvoiceNo || src.invoiceNo || (q && (q.invoiceNumber || q.number)) || src.sqInvoiceNumber || "").replace(/^#/, "").trim(); /* v2.0m-dx: + sqInvoiceNumber */
     var paid = paidSource(src).paid;
     var trip = godTripOf(src), lab = tripLabel(src.tripN || trip.n, src.tripOf || trip.of);
     return { label: no ? "Invoice #" + no : "No invoice", paid: paid, word: paid ? "Paid" : "Unpaid", trip: lab, tripN: trip.n, tripOf: trip.of };
