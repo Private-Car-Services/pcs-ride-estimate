@@ -10230,6 +10230,17 @@
     return '<span class="pcs-prepaid-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
       rows.map(function (x) { return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(money(x[1])) + "</span></span>"; }).join("") + "</span>";
   }
+  /* v2.0m-dz: the same Total plus tax / Tip / Grand total lines as the green Paid block, from the Square-paid close-out pay. Null rows hidden. */
+  function squarePaidTotalsHtml(P) {
+    if (!P) return "";
+    var total = sqCents(P.amountCents), tip = sqCents(P.tipCents), grand = sqCents(P.paidTotalCents);
+    if (grand == null && total != null && tip != null) grand = total + tip;
+    if (grand != null && total != null && tip != null && total + tip !== grand) { tip = null; grand = null; }
+    var rows = [["Total plus tax", total, "ptot-total"], ["Tip", tip, "ptot-tip"], ["Grand total", grand, "ptot-grand"]].filter(function (x) { return x[1] != null; });
+    if (!rows.length) return "";
+    return '<span class="pcs-prepaid-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
+      rows.map(function (x) { return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(money(x[1])) + "</span></span>"; }).join("") + "</span>";
+  }
   /* v77.26 (Matthew 10/22): an invoice ride is PAID only when Square shows the payment; otherwise "waiting on Square" */
   function prepaidBadgeText(pp) { return (pp && pp.squarePaid ? "Paid: Square verified, invoice" : "Invoice sent, waiting on Square \u00b7 invoice") + (pp && pp.invoiceNo ? " #" + pp.invoiceNo : ""); }
   /* v2.0a (Matthew 10/22): the running meter (fare so far / estimate) shows ONLY on a ride started as "Metered" (the v70
@@ -18031,7 +18042,8 @@
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
         '<p class="meter-paid" id="meter-paid-amount">Paid: Square verified</p>' +
         '<p class="meter-sub" id="meter-paid-inv">Invoice #' + esc(rideInvoiceDisplayNo(P.invoiceNo)) + "</p>" +
-        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider. Fare, tax and tip are saved from Square.</p>' +
+        squarePaidTotalsHtml(P) + /* v2.0m-dz (Matthew 12/13): his 12/7 v2.0m-ch lines back on this screen */
+        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' +
         (P.receiptUrl ? '<p class="fine"><a id="meter-paid-receipt" href="' + esc(P.receiptUrl) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "") +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
         "</section>");
