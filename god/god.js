@@ -295,6 +295,10 @@
     var row = normalizeCalendarRow0(id, raw), lk = row && calLinkOf(raw, row.id);
     if (lk) { row.linkGroup = lk.linkGroup; row.linkedIds = lk.linkedIds; } /* only on linked rows */
     if (row && raw.sqInvoiceNumber != null && String(raw.sqInvoiceNumber).trim()) row.sqInvoiceNumber = String(raw.sqInvoiceNumber).trim(); /* v2.0m-dx: invoice number label only */
+    if (row) { /* v2.0m-ub: keep the driver-app cash record and the God cash override so the board pill can see them */
+      row.paidCash = raw.paidCash && typeof raw.paidCash === "object" ? raw.paidCash : null;
+      row.paidCashOverride = raw.paidCashOverride && typeof raw.paidCashOverride === "object" ? raw.paidCashOverride : null;
+    }
     return row;
   }
   function normalizeCalendarRow0(id, raw) {
@@ -450,7 +454,17 @@
     if (ov && typeof ov === "object" && String(ov.reason || "").trim()) return { paid: true, kind: "override", text: "Paid: cash (God override: " + String(ov.reason).trim().slice(0, 80) + ")" };
     if (r.payUnverified && typeof r.payUnverified === "object") return { paid: false, kind: "unverified", text: "Unverified: " + String(r.payUnverified.method || "other").replace(/_/g, " ") + " (not paid until Square or cash confirms)" };
     if (r.prepaid === true || r.payState === "invoice_pending") return { paid: false, kind: "pending", text: "Invoice sent, waiting on Square" };
+    var rec = appPaidRecord(r); /* v2.0m-ub: last check only, so it never runs ahead of the Unverified / waiting rules above */
+    if (rec) return rec;
     return { paid: false, kind: "unpaid", text: "Unpaid" };
+  }
+  function appPaidRecord(r) { /* v2.0m-ub (Matthew 12/13): Paid when the app recorded a Square checkout payment on the ride (PAYMENTS by meterCode / code). Paid another way / unverified / invoiced stay unpaid. */
+    if (!r || typeof state === "undefined") return null;
+    var pays = state.payments || {}, code = String(r.meterCode || r.code || ""), p = code ? pays[code] : null;
+    if (!p || typeof p !== "object") return null;
+    var ps = String(p.paymentStatus || "").toLowerCase(), ms = String(((p.meter) || {}).status || "").toLowerCase();
+    if (ps === "charged" || ps === "paid" || ms === "paid" || payRecOk(p.final)) return { paid: true, kind: "app", text: "Paid: Square checkout recorded by the app" };
+    return null;
   }
   function paidAuto(r) { return paidSource(r).paid; }
   function paidNow(r) { return paidAuto(r); } /* v77.26: paidMark no longer changes paid */
@@ -475,7 +489,7 @@
   function dbInvNo(r) { var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null; return String((r && (r.prepaidInvoiceNo || r.invoiceNo)) || (q && (q.invoiceNumber || q.number)) || "").replace(/^#/, "").trim(); }
   function dbPayInfo(r) {
     var src = paidSource(r), k = src.kind;
-    var word = k === "square" ? "Paid \u00b7 Square" : k === "cash" ? "Paid \u00b7 Cash" : k === "override" ? "Paid \u00b7 Cash override" : k === "pending" ? "Invoice sent \u00b7 waiting" : k === "unverified" ? "Unverified" : "Unpaid";
+    var word = k === "square" ? "Paid \u00b7 Square" : k === "cash" ? "Paid \u00b7 Cash" : k === "override" ? "Paid \u00b7 Cash override" : k === "app" ? "Paid" : k === "pending" ? "Invoice sent \u00b7 waiting" : k === "unverified" ? "Unverified" : "Unpaid";
     var tone = src.paid ? "paid" : (k === "pending" || k === "unverified") ? "wait" : "unpaid", no = dbInvNo(r);
     return { text: (no ? "#" + no + " " : "") + word, tone: tone, paid: src.paid, why: src.text };
   }
