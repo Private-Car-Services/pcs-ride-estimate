@@ -11363,6 +11363,13 @@
        Off the line (> 0.2 mi) or no line: the old straight-line number. */
     var rl = navRoadLeft(R.line, here);
     if (rl) { out.left = rl.mi; out.frac = rl.frac; out.road = true; }
+    /* v2.0m-dj (Harry 12/12): a road route is loaded but the car is > 0.2 mi off the line (or the continuity window found nothing):
+       still use the road miles left on that route (nearest spot on the line), never the straight-line estimate. */
+    if (!rl && !R.approx && R.line && R.line.length > 1) {
+      var pj = navProject(R.line, here.lat, here.lng), tj = 0;
+      if (pj) { for (var ji = 1; ji < R.line.length; ji += 1) tj += haversineMi(R.line[ji - 1][0], R.line[ji - 1][1], R.line[ji][0], R.line[ji][1]); }
+      if (pj && tj > 0) { out.left = Math.max(0, tj - pj.mi); out.frac = Math.max(0, Math.min(1, out.left / tj)); out.road = true; }
+    }
     var S = R.steps || [];
     if (S.length) {
       var k = navPickStep(S, gps, R.line);
@@ -11376,13 +11383,16 @@
     var box = "background:#0b3d23;color:#fff;border-radius:12px;padding:10px 12px;margin:" + (onMap ? "0" : "0 0 8px") + ";font-size:20px;font-weight:800";
     if (!n) return '<div id="sched-turn" role="status" style="' + box + '">' + (meterHerePt() ? "Finding the route to the pickup\u2026" : "Allow location to see the route to the pickup.") + "</div>";
     var mins = R && R.miles > 0 ? Math.max(1, Math.round(R.minutes * (n.road ? n.frac : Math.min(1, n.left * 1.3 / Math.max(0.01, R.miles))))) : null;
-    var cueMi = n.text ? n.mi : n.left, kind = n.text ? n.kind : "straight";
+    /* v2.0m-dj (Matthew 12/12: banner 2.2 mi, Arrive box 2.9 mi): the "mi to the pickup" text uses the same miles as the Arrive box
+       (road miles on the route line, else straight line x1.3 capped at the route). The next-turn distance (n.mi) is unchanged. */
+    var etaB = schedEtaNums(), toMi = etaB && isFinite(etaB.miles) ? etaB.miles : n.left;
+    var cueMi = n.text ? n.mi : toMi, kind = n.text ? n.kind : "straight"; /* no turn steps: the big number is the miles to the pickup, same as the Arrive box */
     var dd = n.mi == null ? "" : n.mi < 0.1 ? Math.max(50, Math.round(n.mi * 5280 / 50) * 50) + " ft" : n.mi.toFixed(1) + " mi";
     var words = n.text ? esc(n.text) : "Head to the pickup";
     var lead = !onMap && n.text ? '<small style="display:block;font-size:14px;font-weight:700;color:#d1fae5">In ' + esc(dd) + "</small>" : "";
     return '<div id="sched-turn" role="status" aria-live="polite" style="' + box + '">' + lead +
       (onMap ? '<div class="pcs-turn-row">' + navCueHtml(kind, cueMi) + '<span class="pcs-turn-text">' + words + "</span></div>" : words) +
-      '<small style="display:block;font-size:14px;font-weight:700;color:#d1fae5;margin-top:4px">' + esc((Math.round(n.left * 10) / 10) + " mi to the pickup" + (mins ? " \u00b7 about " + mins + " min" : "")) + "</small></div>";
+      '<small style="display:block;font-size:14px;font-weight:700;color:#d1fae5;margin-top:4px">' + esc((Math.round(toMi * 10) / 10) + " mi to the pickup" + (mins ? " \u00b7 about " + mins + " min" : "")) + "</small></div>";
   }
   function schedTurnMapPaint() {
     if (typeof document === "undefined") return;
@@ -21946,7 +21956,7 @@
      A new fix is blended in over 250 ms from wherever the arrow is drawn (no jump); if the arrow is ahead of the new fix it slows
      down instead of going backward. Under 1 m/s: no prediction, it sits at the fix. EVERY fix is used: no accuracy, age or jump gate
      (cv's gate dropped fixes = the 7-9 s freeze). Display only: state.hereLat/hereLng, miles, route and turns are untouched. */
-  var NAVDR = { CAP_MS: 1500, BLEND_MS: 250, STOP_BLEND_MS: 300, MIN_MPS: 1, MAX_MPS: 50, SNAP_M: 1500, AHEAD_RATE: 0.8 };
+  var NAVDR = { CAP_MS: 3000, /* v2.0m-dj (Matthew 12/12): was 1500; iPad fixes come 1-3 s apart, so the arrow keeps gliding up to 3 s */ BLEND_MS: 250, STOP_BLEND_MS: 300, MIN_MPS: 1, MAX_MPS: 50, SNAP_M: 1500, AHEAD_RATE: 0.8 };
   var navDr = { s: null, prev: null, n: 0, frames: 0, raf: 0 };
   function navDrNow() { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
   /* one GPS fix in (every fix, called from onGpsFix): speed + heading for the prediction, and the blend from the arrow's current spot */
@@ -21998,7 +22008,60 @@
       var a = s.oA > 0 ? Math.max(0, s.oA - NAVDR.AHEAD_RATE * s.mps * sec) : s.oA * w; /* ahead: arrow runs at 20% speed until the fix catches up */
       e += a * s.uE; n += a * s.uN;
     }
-    return { lat: s.lat + n / 111320, lng: s.lng + e / (111320 * s.k) };
+    var p = { lat: s.lat + n / 111320, lng: s.lng + e / (111320 * s.k) };
+    return navDrRoute(s, p); /* v2.0m-dj (Harry 12/12): on a road route, keep the predicted arrow on the route line */
+  }
+  /* v2.0m-dj (Harry 12/12): while a road route is loaded (not the straight-line estimate), the predicted arrow is put on the route
+     line: never ahead of the next turn (or the end of the route), never behind where the fix put it, never off the road.
+     No road route: unchanged (straight prediction, capped at 3 s, none when speed is about 0). Display only. */
+  function navDrRoute(s, p) {
+    try {
+      if (!s.moving) return p;
+      var line = navFxLine(); if (!line) return p;
+      var cum = navFxCumFor(line), tot = cum[cum.length - 1]; if (!(tot > 0)) return p;
+      var prevM = s.rm0;
+      if (prevM == null) { /* the fix's own spot: nearest on the line, but only near where the last fix was matched (route may pass near itself) */
+        var f = navDrOnLine(line, cum, s.lat, s.lng, navDr.rmLine === line && navDr.rmFix != null ? navDr.rmFix : null, s.mps * 20 + 300);
+        if (!f || f.d > 60) { s.rm0 = -1; return p; } prevM = s.rm0 = f.m; navDr.rmLine = line; navDr.rmFix = f.m; }
+      if (prevM < 0) return p;
+      /* Harry 12/12: the predicted spot is matched only from 30 m behind the fix to speed x 3 s + 50 m ahead of it */
+      var q = navDrOnLine(line, cum, p.lat, p.lng, prevM, s.mps * (NAVDR.CAP_MS / 1000) + 50); if (!q) return p;
+      var m = Math.max(prevM, q.m);
+      var cap = prevM + s.mps * (NAVDR.CAP_MS / 1000) + 50; /* never jump ahead more than the capped glide distance (+50 m) */
+      if (m > cap) m = Math.max(prevM, cap);
+      var lim = s.rlim;
+      if (lim === undefined) {
+        lim = tot;
+        var steps = null, t = schedNavTrip();
+        if (t && schedNavRoute && schedNavRoute.id === t.id && schedNavRoute.line === line) steps = schedNavRoute.steps;
+        else if (meterRoute && meterRoute.line === line) steps = meterRoute.steps;
+        (steps || []).forEach(function (st) {
+          if (/depart/i.test(st.type || "")) return;
+          var sp = navDrOnLine(line, cum, st.lat, st.lng, null);
+          if (sp && sp.d <= 60 && sp.m >= prevM - 0.5 && sp.m < lim) lim = sp.m; /* Harry 12/12: a turn just ahead of the fix (even < 3 m) still caps the glide */
+        });
+        s.rlim = lim;
+      }
+      if (m > lim) m = Math.max(prevM, lim);
+      if (s.rm != null && m < s.rm) m = s.rm; /* never backward along the route */
+      s.rm = m;
+      return navFxAlong(line, m);
+    } catch (e) { return p; }
+  }
+  /* nearest spot on the line to (lat,lng): { m: meters along, d: meters off }. With prevM, only spots from 30 m behind it on. */
+  function navDrOnLine(line, cum, lat, lng, prevM, ahead) {
+    var k = Math.cos(lat * Math.PI / 180), best = null, hiM = prevM != null && ahead != null ? prevM + ahead : Infinity;
+    for (var i = 1; i < line.length; i += 1) {
+      if (prevM != null && cum[i] < prevM - 30) continue;
+      if (cum[i - 1] > hiM) break;
+      var ax = (line[i - 1][1] - lng) * 111320 * k, ay = (line[i - 1][0] - lat) * 111320, bx = (line[i][1] - lng) * 111320 * k, by = (line[i][0] - lat) * 111320;
+      var dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+      var px = ax + t * dx, py = ay + t * dy, d = Math.sqrt(px * px + py * py), m = cum[i - 1] + t * Math.sqrt(L);
+      if (prevM != null && m < prevM - 30) continue;
+      if (m > hiM) continue;
+      if (!best || d < best.d) best = { d: d, m: m };
+    }
+    return best;
   }
   function navDrDone(s, now) { var tau = now - s.at; return s.moving ? tau >= Math.max(NAVDR.CAP_MS, s.blend || 0) : tau >= (s.blend || NAVDR.STOP_BLEND_MS); }
   function navDrStep(t) {
