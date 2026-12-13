@@ -1,10 +1,11 @@
 /* PCS v76g (Matthew 10/18): the ride's stops on the map (numbered) + in the From / To list; the map zooms in on the car and
-   its next target as it gets closer (pauses 25 s after the viewer pans or zooms the map); a slide-down pop-up across the top
+   its next target as it gets closer (pauses 15 s after the viewer's last touch of the map); a slide-down pop-up across the top
    when the driver is about 1 minute from the pickup and again from the drop-off (once per leg, plus a short vibration
    where the phone supports it; silent, no sound).
    v2.0m-bz2: before pickup, frame the car and the pickup only (never the drop-off). If the pickup has no coordinates,
    follow the car at street zoom (16). After pickup, frame the car and the drop-off the same way. Re-fits as the gap shrinks
-   (max zoom 17, padded). A manual pan or zoom pauses auto-fit for 25 s.
+   (max zoom 17, padded). A manual pan or zoom pauses auto-fit for 15 s after the last touch.
+   v2.0m-ch: while en route the view re-fits on every position update (car + target, max zoom 17), no 3/4-level dead band.
    v2.0m-bz3: driver's average stars under the photo (or next to the name if there is no photo), and Share my ride — a
    separate public copy with its own token, no invoice / pay / receipt / tip / original token.
    v76f: 2.5 s updates, GPS speed/heading when shared, gliding arrow. v76e: big live speed + ETA + heading arrow (computed here). v76b (Matthew 10/17): "Follow my ride" / driver tracking link. /follow/?t=<32-character token>.
@@ -230,9 +231,9 @@
       '<p class="fl-share-note" id="fl-share-note" hidden></p>';
     if (window.L) {
       S.map = window.L.map("fl-map", { zoomControl: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 1 }).setView([29.76, -95.37], 11);
-      /* v76g / v2.0m-bz2: the viewer touched the map (drag, pinch, wheel, the +/- buttons): auto-zoom waits 25 s, then picks up again */
+      /* v76g / v2.0m-bz2 / v2.0m-ch: the viewer touched the map (drag, pinch, wheel, the +/- buttons): auto-zoom waits 15 s after the last touch / release, then picks up again */
       var mapEl = $("fl-map"), touched = function () { S.userUntil = Date.now() + USER_PAUSE_MS; };
-      ["touchstart", "pointerdown", "mousedown", "wheel"].forEach(function (ev) { try { mapEl.addEventListener(ev, touched, { passive: true }); } catch (e) {} });
+      ["touchstart", "touchend", "pointerdown", "pointerup", "mousedown", "mouseup", "wheel"].forEach(function (ev) { try { mapEl.addEventListener(ev, touched, { passive: true }); } catch (e) {} });
       window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { referrerPolicy: "strict-origin-when-cross-origin", maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(S.map);
       S.layers = window.L.layerGroup().addTo(S.map);
       window.addEventListener("resize", function () { try { S.map.invalidateSize(); } catch (e) {} });
@@ -301,11 +302,11 @@
     for (var i = 0; i < sl.length; i += 1) if (!sl[i].done && sl[i].p) return sl[i].p;
     return pt(d.dest);
   }
-  /* v76g / v2.0m-bz2 auto-zoom: fit the car + its next target with padding. It moves the map only when the right zoom is 3/4 of a
-     level away or a point is off screen, at most every 2.5 s, so it does not jitter; it waits 25 s after a touch.
+  /* v76g / v2.0m-bz2 / v2.0m-ch auto-zoom: fit the car + its next target with padding. On every position update it re-fits when the
+     right zoom differs by a quarter level (the zoomSnap step) or the middle of the pair has moved 10 px, at most once a second; it waits 15 s after a touch.
      Before pickup the target is the pickup only; after pickup, the drop-off (or the next stop). No target (no coordinates):
      follow the car at street zoom. Never fit the drop-off while still heading to the pickup. */
-  var OVERVIEW_MS = 5000, USER_PAUSE_MS = 25000, AUTO_EVERY_MS = 2500, AUTO_MAX_Z = 17, AUTO_PAD = 56, STREET_Z = 16;
+  var OVERVIEW_MS = 5000, USER_PAUSE_MS = 15000, AUTO_EVERY_MS = 1000, AUTO_MAX_Z = 17, AUTO_PAD = 56, STREET_Z = 16;
   function fitTo(car, tg) {
     var m = S.map, L = window.L; if (!m) return;
     if (car && tg) m.fitBounds(L.latLngBounds([car, tg]), { padding: [AUTO_PAD, AUTO_PAD], maxZoom: AUTO_MAX_Z });
@@ -326,9 +327,8 @@
     var L = window.L, b = L.latLngBounds([car, tg]), sz = m.getSize();
     if (!sz || sz.x < 50 || sz.y < 50) return;
     var z = Math.min(AUTO_MAX_Z, m.getBoundsZoom(b, false, L.point(AUTO_PAD * 2, AUTO_PAD * 2))), cz = m.getZoom();
-    var inner = m.getBounds().pad(-0.08), off = !inner.contains(car) || !inner.contains(tg);
-    if (!off && Math.abs(z - cz) < 0.75) return;
-    if (!off && z < cz) return; /* both still on screen: only ever zoom IN by itself */
+    var mid = m.latLngToContainerPoint(b.getCenter()).distanceTo(m.latLngToContainerPoint(m.getCenter()));
+    if (Math.abs(z - cz) < 0.25 && mid < 10) return; /* v2.0m-ch: already framed; otherwise re-fit (zooms in AND out) */
     S.autoAt = now; S.autoZ = z;
     m.fitBounds(b, { padding: [AUTO_PAD, AUTO_PAD], maxZoom: AUTO_MAX_Z, animate: true, duration: 0.8 });
   }
