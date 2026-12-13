@@ -295,6 +295,7 @@
     var row = normalizeCalendarRow0(id, raw), lk = row && calLinkOf(raw, row.id);
     if (lk) { row.linkGroup = lk.linkGroup; row.linkedIds = lk.linkedIds; } /* only on linked rows */
     if (row && raw.sqInvoiceNumber != null && String(raw.sqInvoiceNumber).trim()) row.sqInvoiceNumber = String(raw.sqInvoiceNumber).trim(); /* v2.0m-dx: invoice number label only */
+    if (row) row.deleted = raw.deleted === true; /* v2.0m-ea: a card deleted from the dispatch board stays off it */
     if (row) { /* v2.0m-ub: keep the driver-app cash record and the God cash override so the board pill can see them */
       row.paidCash = raw.paidCash && typeof raw.paidCash === "object" ? raw.paidCash : null;
       row.paidCashOverride = raw.paidCashOverride && typeof raw.paidCashOverride === "object" ? raw.paidCashOverride : null;
@@ -698,7 +699,7 @@
     var today = chicagoToday();
     return (state.calendar || []).filter(function (r) {
       if (!r) return false;
-      if (r.status === "cancelled" || r.status === "deleted") return false;
+      if (r.status === "cancelled" || r.status === "deleted" || r.deleted === true) return false; /* v2.0m-ea: deleted flag */
       var day = boardDayKey(r.start) || today;
       return day >= today;
     }).sort(function (a, b) {
@@ -6330,6 +6331,27 @@
         cancelCalendarRide(id, fee, reason.slice(0, 200)).catch(function () { btn.disabled = false; if (er) er.textContent = "Could not cancel. Try again."; });
       });
     });
+    Array.prototype.forEach.call(board.querySelectorAll(".btn-del-open,.btn-del-close"), function (btn) { /* v2.0m-ea: Delete card, tap then confirm */
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-event-id");
+        state.delOpen = state.delOpen || {}; state.delMsg = state.delMsg || {};
+        if (btn.classList.contains("btn-del-open")) state.delOpen[id] = true; else delete state.delOpen[id];
+        delete state.delMsg[id];
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        state.dbHoldUntil = 0; renderBoardLists();
+      });
+    });
+    Array.prototype.forEach.call(board.querySelectorAll(".btn-del-go"), function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-event-id");
+        btn.disabled = true;
+        deleteBoardCard(id).catch(function (e) {
+          state.delMsg = state.delMsg || {}; state.delMsg[id] = e && e.guard ? e.message : "Could not delete. Try again.";
+          if (state.delOpen) delete state.delOpen[id];
+          state.dbHoldUntil = 0; renderBoardLists();
+        });
+      });
+    });
     Array.prototype.forEach.call(board.querySelectorAll(".btn-assign-ride"), function (btn) {
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-event-id");
@@ -8100,6 +8122,52 @@
     });
   }
   window.__pcsGodCancel = cancelCalendarRide;
+  /* ---------- v2.0m-ea (Matthew 12/13): Delete a card from the dispatch board ----------
+     One tap on Delete, one confirm ("Delete this card?"), then the card is off the board for good. Written with the same God write
+     the other card edits use (PATCH PCSCALND/<id> through /god/db), only these fields: deleted + deletedAt + deletedBy, and on a card
+     that is not completed also status "cancelled", cancelledBy "owner", cancelReason, cancelFee waived. The calendar sync leaves a
+     cancelled-by-owner or completed card alone, so it is not brought back. No cancel fee, no text, no driver notice (cancelledAt is not
+     written), nothing in PAYMENTS, DRVRHSTY, invoices or the Goal sheet. A ride that has started is refused: "Ride in progress". */
+  function boardDeleteGuard(c) { /* pure (tested): "" when the card may be deleted, else the message to show */
+    if (!c || typeof c !== "object") return "Card not found.";
+    var st = String(c.status || "open").toLowerCase();
+    if (st === "completed" || st === "cancelled" || st === "canceled" || st === "deleted") return "";
+    if (c.meterCode || c.headedToPickupAt || c.arrivedAt || c.pickedUpAt || /^(started|in_progress|on_way|arrived|picked_up|running)$/.test(st)) return "Ride in progress";
+    return "";
+  }
+  function boardDeletePatch(c, now) { /* pure (tested): the only fields a delete writes */
+    var p = { deleted: true, deletedAt: now, deletedBy: "owner", updatedAt: now };
+    if (String((c && c.status) || "").toLowerCase() !== "completed") Object.assign(p, { status: "cancelled", cancelledBy: "owner", cancelReason: "Deleted from the board by PCS", cancelFee: "waived", cancelFeeStatus: "waived", cancelFeeCents: 0 });
+    return p;
+  }
+  function dbDeleteHtml(r) {
+    if (!r || !r.id) return "";
+    var id = esc(r.id), msg = (state.delMsg || {})[r.id];
+    var note = msg ? '<p class="error db-del-msg" id="delmsg-' + id + '" style="color:#ff6b6b;font-weight:700;margin:6px 0 0">' + esc(msg) + "</p>" : "";
+    if (!(state.delOpen || {})[r.id]) return note + '<div class="db-del" style="margin:6px 0"><button type="button" class="btn btn-ghost btn-del-open" data-event-id="' + id + '" style="color:#ff9b9b">Delete</button></div>';
+    return '<div class="db-del db-del-confirm" id="del-' + id + '" style="border:1px solid #ff9b9b;border-radius:10px;padding:8px;margin:6px 0">' +
+      '<p style="margin:0 0 6px;font-weight:800">Delete this card?</p>' +
+      '<button type="button" class="btn btn-gold btn-del-go" data-event-id="' + id + '">Delete</button> <button type="button" class="btn btn-ghost btn-del-close" data-event-id="' + id + '">Keep</button></div>';
+  }
+  function deleteBoardCard(eventId) {
+    var row = null; (state.calendar || []).forEach(function (r) { if (r && r.id === eventId) row = r; });
+    if (!row) return Promise.reject(new Error("missing"));
+    return fetch(calendarUrl(eventId)).then(function (res) { return res.ok ? res.json() : null; }).catch(function () { return null; }).then(function (fresh) {
+      var cur = fresh && typeof fresh === "object" ? fresh : row, why = boardDeleteGuard(cur);
+      if (why) { var e = new Error(why); e.guard = true; throw e; }
+      var patch = boardDeletePatch(cur, Date.now());
+      return godFetch(calendarUrl(eventId), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(function (res) {
+        if (!res.ok) throw new Error("delete-save");
+        Object.assign(row, patch);
+        if (state.delOpen) delete state.delOpen[eventId];
+        if (state.delMsg) delete state.delMsg[eventId];
+        state.boardNotice = "Deleted " + (row.rider || "the card");
+        state.dbHoldUntil = 0;
+        return refresh();
+      });
+    });
+  }
+  window.__pcsGodDelete = { guard: boardDeleteGuard, patch: boardDeletePatch, html: dbDeleteHtml, run: deleteBoardCard };
   /* ---------- v76b (Matthew 10/17): "Text my client a tracking link" on assigned board rides ----------
      Same link as the driver app (app.js folClean / FLWSHARE / FLWRDMAP c_<row id>). First tap makes (or reuses) the link,
      then the Worker (/sms/tracker, same as the driver app) texts the client from the PCS business line. v2.0m-cl (Matthew 12/9): the
@@ -8538,7 +8606,7 @@
                 (r.fareBeforeTax != null ? '<span class="fine" id="fare-saved-' + esc(r.id) + '">Saved ' + esc(fmtCents(Math.round(Number(r.fareBeforeTax) * 100))) + (r.fixedFare ? " · set fare" : "") + "</span>" : "") + invLinkHtml(r) +
                 '<button type="button" class="btn btn-ghost btn-complete-ride" data-event-id="' + esc(r.id) + '"' + completeDisabled + ">Complete ride…</button>" +
               "</div>" + dbCancelHtml(r)
-            )) +
+            )) + dbDeleteHtml(r) + /* v2.0m-ea: Delete card */
           "</div>" +
         "</article>"
       );
@@ -9676,7 +9744,7 @@
   }
 
   function manualRidesListHtml() {
-    var rows = (state.calendar || []).filter(function (r) { return r && r.source === "manual" && r.status !== "deleted"; })
+    var rows = (state.calendar || []).filter(function (r) { return r && r.source === "manual" && r.status !== "deleted" && r.deleted !== true; })
       .sort(function (a, b) { return String(b.start || "").localeCompare(String(a.start || "")); }).slice(0, 30);
     var head = '<button type="button" class="btn btn-gold" data-add-ride-driver="">+ Add ride</button>' +
       '<p class="fine" style="opacity:.75;margin:6px 0">Tip: open a driver and tap Add ride to pre-pick them.</p>';
