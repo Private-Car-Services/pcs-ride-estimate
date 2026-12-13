@@ -22116,7 +22116,7 @@
       ["click", "touchstart", "pointerdown", "mousedown", "wheel"].forEach(function (ev) { d.addEventListener(ev, function (e) { e.stopPropagation(); }, { passive: ev !== "click" }); });
       d.querySelector("#map-mode-toggle").addEventListener("click", function () { navSetMode("follow"); }); /* v2.0m-dj: Follow = follow the car */
       d.querySelector("#map-full-toggle").addEventListener("click", function () { navSetMode("route"); }); /* v2.0m-dj: Full route turns Follow off */
-      d.querySelector("#map-orient-toggle").addEventListener("click", function () { try { localStorage.setItem(navTestLeg() ? NAVTEST_ORIENT_KEY : NAV_ORIENT_KEY, navOrient() === "heading" ? "north" : "heading"); } catch (e) {} navApplyOrient(); navToggleSync(); });
+      d.querySelector("#map-orient-toggle").addEventListener("click", function () { try { localStorage.setItem(navTestLeg() ? NAVTEST_ORIENT_KEY : NAV_ORIENT_KEY, navOrient() === "heading" ? "north" : "heading"); } catch (e) {} navApplyOrient(); navToggleSync(); if (navMode() === "route") { nav.dpForce = true; try { navPlaceMap(nav.lastBounds, true); } finally { nav.dpForce = false; } } }); /* v2.0m-dp: Full route refits when Heading up / North up is switched */
       stage.appendChild(d);
       /* v72x (Matthew, Uber-style): round Re-center arrow on the right; shows whenever the map is not following you */
       var oldr = stage.querySelector(".nav-recenter"); if (oldr) oldr.remove();
@@ -22146,7 +22146,7 @@
     if (!liveMap) return;
     var box = liveMap.getContainer(), stage = box && box.parentNode;
     if (!stage) return;
-    var on = navOrient() === "heading" && navMode() === "follow";
+    var on = navOrient() === "heading" && (navMode() === "follow" || (navMode() === "route" && navFullRide())); /* v2.0m-dp (Harry 12/12): Full route follows the Heading up toggle */
     if (on) {
       var W = stage.clientWidth, H = stage.clientHeight, D = Math.ceil(Math.sqrt(W * W + H * H));
       if (!box.__navRot) { box.__navRot = { css: box.getAttribute("style") || "" }; }
@@ -22157,7 +22157,8 @@
       curR += (((wantR - curR) % 360) + 540) % 360 - 180; box.__navRot.deg = curR;
       box.style.transition = "transform .8s linear"; box.style.transform = "rotate(" + curR + "deg)";
       if (box.__navRot.D !== D) { box.__navRot.D = D; try { liveMap.invalidateSize(false); } catch (e) {} }
-    } else if (box.__navRot) {
+    }
+    if (box.__navRot && !on) {
       box.setAttribute("style", box.__navRot.css); box.__navRot = null;
       try { liveMap.invalidateSize(false); } catch (e) {}
     }
@@ -22227,24 +22228,148 @@
     pts.push([stop[0], stop[1]]);
     return pts;
   }
+  /* v2.0m-dp (Matthew 12/12: Full route on a 12 mi trip stayed at street zoom, only ~2 mi around the car; Harry's spec):
+     Full route fits the car plus the WHOLE remaining route to the next stop, at whatever zoom it takes (8-17, no street-zoom
+     minimum), clear of the on-screen boxes and buttons. It follows the Heading up toggle: Heading up keeps turning with the car
+     and the fit is computed in rotated screen space; North up stays north-up. The camera is refitted when Full route is tapped,
+     when Heading up / North up is switched, when the route or stop changes, when the car or the line nears the edge of the clear
+     area, and otherwise at most every 25 s, never on every GPS fix. With no road route it fits the car and the stop. Display only. */
+  var DP_MIN_Z = 8, DP_MAX_Z = 17, DP_REFIT_MS = 25000;
+  function navFullRide() { try { return ROLE === "driver" && navRideOn(); } catch (e) { return false; } }
+  function navRouteLine() {
+    try { var t = schedNavTrip(), R = schedNavRoute; if (t && R && R.id === t.id && R.line && R.line.length > 1) return R.line; } catch (e) {}
+    try { var M = state.meter; if (M && M.status === "running" && meterRoute && meterRoute.line && meterRoute.line.length > 1) return meterRoute.line; } catch (e) {}
+    return null;
+  }
+  /* v2.0m-dp r2: the stored road line starts where it was fetched (up to 180 s back), so it still holds the part already
+     driven. The remaining part = from the car's nearest spot on the line (projection onto the segments) to the next stop. */
+  function navRemainSlice(here, stop, line) {
+    if (!line || line.length < 2 || !stop) return null;
+    var k2 = Math.cos(here[0] * Math.PI / 180), i, best = 0, bd = Infinity, bp = null;
+    for (i = 0; i < line.length - 1; i++) {
+      var ax = +line[i][1] * k2, ay = +line[i][0], bx = +line[i + 1][1] * k2, by = +line[i + 1][0], px = here[1] * k2, py = here[0];
+      var vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy, t = L2 > 0 ? ((px - ax) * vx + (py - ay) * vy) / L2 : 0;
+      t = Math.max(0, Math.min(1, t)); var qx = ax + t * vx, qy = ay + t * vy, d = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+      if (d < bd) { bd = d; best = i; bp = [qy, qx / k2]; }
+    }
+    var end = line.length - 1, bs = Infinity, bj = -1, ep = null;
+    for (i = best; i < line.length - 1; i++) {
+      var ax2 = +line[i][1] * k2, ay2 = +line[i][0], bx2 = +line[i + 1][1] * k2, by2 = +line[i + 1][0], sx = stop[1] * k2, sy = stop[0];
+      var wx = bx2 - ax2, wy = by2 - ay2, M2 = wx * wx + wy * wy, u = M2 > 0 ? ((sx - ax2) * wx + (sy - ay2) * wy) / M2 : 0;
+      u = Math.max(0, Math.min(1, u)); var rx = ax2 + u * wx, ry = ay2 + u * wy, e = (sx - rx) * (sx - rx) + (sy - ry) * (sy - ry);
+      if (e < bs) { bs = e; bj = i; ep = [ry, rx / k2]; }
+    }
+    if (bj < best) { bj = line.length - 2; ep = [+line[line.length - 1][0], +line[line.length - 1][1]]; }
+    var out = [bp];
+    for (i = best + 1; i <= bj; i++) out.push([+line[i][0], +line[i][1]]);
+    out.push(ep);
+    return { pts: out, from: best, dist2: bd };
+  }
+  function navFullPts(here, stop) {
+    var pts = [[here[0], here[1]]], line = navRouteLine();
+    var sl = line && stop ? navRemainSlice(here, stop, line) : null;
+    if (sl) for (var i = 0; i < sl.pts.length; i++) pts.push(sl.pts[i]);
+    if (stop) pts.push([stop[0], stop[1]]);
+    return pts;
+  }
+  /* clear area of the visible map, in screen px relative to the map stage: keep out from under the top turn banner, the Arrive
+     box, the zoom +/- buttons, ALERT SOS, the speed box, the Heading up / Follow / Full route buttons, the re-center arrow,
+     the miles bar and the bottom invoice / End ride panel */
+  function navFullSafe(stage) {
+    var sr = stage.getBoundingClientRect(), W = sr.width, H = sr.height, m = 10, pin = 30;
+    var safe = { l: m + 14, t: m + pin, r: W - m - 14, b: H - m - 14, W: W, H: H, sr: sr };
+    var sel = "#sched-fs-top, #sched-turn-fs, #sched-eta-fs, #meter-topstack, .leaflet-control-zoom, #pcs-sos-btn, #fs-mph, .nav-toggle, #map-recenter, #sched-fs-bottom, #rfs-bar, .map-caption, #meter-eta-box";
+    var els = [], i;
+    try { els = Array.prototype.slice.call(document.querySelectorAll(sel)); } catch (e) {}
+    for (i = 0; i < els.length; i++) {
+      var e = els[i]; if (!e.getClientRects || !e.getClientRects().length) continue;
+      var r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) continue;
+      try { var cs = getComputedStyle(e); if (cs.visibility === "hidden" || cs.display === "none" || +cs.opacity === 0) continue; } catch (e2) {}
+      var L = r.left - sr.left, T = r.top - sr.top, R = r.right - sr.left, B = r.bottom - sr.top;
+      if (R <= 0 || B <= 0 || L >= W || T >= H) continue;
+      var wide = r.width >= W * 0.6, cx = (L + R) / 2, cy = (T + B) / 2;
+      if (cy < H / 2) {
+        if (wide || cy < H * 0.25) { if (B + m + pin > safe.t) safe.t = B + m + pin; }
+        else if (cx < W / 2) { if (R + m + 14 > safe.l) safe.l = R + m + 14; }
+        else { if (L - m - 14 < safe.r) safe.r = L - m - 14; }
+      } else {
+        if (T - m - 14 < safe.b) safe.b = T - m - 14;
+      }
+    }
+    if (safe.r - safe.l < 80) { safe.l = m; safe.r = W - m; }
+    if (safe.b - safe.t < 80) { safe.t = m; safe.b = H - m; }
+    return safe;
+  }
+  /* screen px (relative to the stage) of a lat/lng as drawn: container point, turned by the Heading up rotation around the
+     container centre (the container is centred on the stage when turned) */
+  function navFullScreen(ll, rot, stage) {
+    var box = liveMap.getContainer(), br = box.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    var cp = liveMap.latLngToContainerPoint(ll), sz = liveMap.getSize();
+    var dx = cp.x - sz.x / 2, dy = cp.y - sz.y / 2, a = rot * Math.PI / 180;
+    var rx = dx * Math.cos(a) - dy * Math.sin(a), ry = dx * Math.sin(a) + dy * Math.cos(a);
+    var cx, cy;
+    if (rot || box.__navRot) { cx = sr.width / 2; cy = sr.height / 2; }
+    else { cx = br.left - sr.left + sz.x / 2; cy = br.top - sr.top + sz.y / 2; }
+    return { x: cx + rx, y: cy + ry };
+  }
+  function navFullRot() { return navOrient() === "heading" ? -Math.round(nav.heading || 0) : 0; }
+  function navFullFitCalc(pts, rot, safe) {
+    var sz = liveMap.getSize(), a = rot * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), i;
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, P = [];
+    for (i = 0; i < pts.length; i++) {
+      var q = liveMap.project(window.L.latLng(pts[i][0], pts[i][1]), 0);
+      var x = q.x * ca - q.y * sa, y = q.x * sa + q.y * ca; P.push([x, y]);
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    var sw = Math.max(1e-9, maxX - minX), sh = Math.max(1e-9, maxY - minY);
+    var aw = safe.r - safe.l, ah = safe.b - safe.t;
+    var z = Math.min(DP_MAX_Z, Math.log(aw / sw) / Math.LN2, Math.log(ah / sh) / Math.LN2);
+    z = Math.floor(z + 1e-9); /* whole zoom levels (Leaflet zoomSnap 1); never round up past the fit */
+    if (z < DP_MIN_Z) z = DP_MIN_Z;
+    var mx = (minX + maxX) / 2, my = (minY + maxY) / 2;
+    var tx = (safe.l + safe.r) / 2 - safe.W / 2, ty = (safe.t + safe.b) / 2 - safe.H / 2; /* clear-area centre vs stage centre */
+    if (!(rot || liveMap.getContainer().__navRot)) { /* north-up: container centre is the map area centre, not the stage centre */
+      var box = liveMap.getContainer(), br = box.getBoundingClientRect();
+      tx = (safe.l + safe.r) / 2 - ((br.left - safe.sr.left) + sz.x / 2); ty = (safe.t + safe.b) / 2 - ((br.top - safe.sr.top) + sz.y / 2);
+    }
+    var ux = mx - tx / Math.pow(2, z), uy = my - ty / Math.pow(2, z); /* rotated px at zoom 0 */
+    var wx = ux * ca + uy * sa, wy = -ux * sa + uy * ca;
+    return { c: liveMap.unproject(window.L.point(wx, wy), 0), z: z };
+  }
   function navTripFit(here, force) {
     var on = false; try { on = ROLE === "driver" && navRideOn(); } catch (e) {}
     if (!on || !here || !liveMap || !window.L) return false;
-    var L = window.L, car = L.latLng(here[0], here[1]), stop = navNextStop(), key = stop ? stop.join(",") : "-";
-    var pad = L.point(72, 72), z = NAV_FIT_MIN_Z, b = null;
-    /* v2.0m-dj (Matthew 12/12): Full route = the car plus the remaining route to the next stop (pickup, or drop-off / next stop once on board) */
-    if (stop) { b = L.latLngBounds(navRemainLine(here, stop)); try { z = Math.min(NAV_FIT_MAX_Z, liveMap.getBoundsZoom(b, false, pad)); } catch (e) { z = NAV_FIT_MIN_Z; } }
-    var follow = !stop || z < NAV_FIT_MIN_Z;
-    var loaded = !!liveMap._loaded, curZ = loaded ? liveMap.getZoom() : -1;
-    if (!force && loaded && nav.fitKey === key && nav.fitFollow === follow) {
-      if (follow) { if (curZ === NAV_FIT_MIN_Z) { if (!glide.raf) navFollowPan(car); return true; } }
-      else { var inner = null; try { inner = liveMap.getBounds().pad(-0.12); } catch (e) {} if (inner && inner.contains(car) && z <= curZ) return true; }
+    var L = window.L, stop = navNextStop();
+    if (!stop) { /* no next stop: same as dj (street zoom on the car) */
+      var loaded0 = !!liveMap._loaded, z0 = loaded0 ? liveMap.getZoom() : 0;
+      if (!force && loaded0 && nav.fitFollow && z0 === NAV_FIT_MIN_Z) { if (!glide.raf) navFollowPan(L.latLng(here[0], here[1])); return true; }
+      nav.fitKey = "-"; nav.fitFollow = true; nav.programmatic = true;
+      try { liveMap.setView(here, NAV_FIT_MIN_Z, { animate: loaded0 && !force }); } catch (e) {} finally { nav.programmatic = false; }
+      return true;
     }
-    nav.fitKey = key; nav.fitFollow = follow; nav.programmatic = true;
-    try {
-      if (follow) liveMap.setView(car, NAV_FIT_MIN_Z, { animate: loaded && !force });
-      else liveMap.setView(b.getCenter(), Math.max(NAV_FIT_MIN_Z, z), { animate: loaded && !force });
-    } catch (e) {} finally { nav.programmatic = false; }
+    nav.fitFollow = false;
+    var stage = liveMap.getContainer().parentNode; if (!stage) return false;
+    var line = navRouteLine();
+    var key = stop.join(",") + "|" + (line ? line.length + ":" + line[0].join(",") + ":" + line[line.length - 1].join(",") : "noline") + "|" + navOrient();
+    var now = Date.now(), loaded = !!liveMap._loaded, why = "";
+    if (force || nav.dpForce || !loaded) why = "tap";
+    else if (nav.dpKey !== key) why = "route";
+    else {
+      var rot0 = navFullRot(), safe0 = navFullSafe(stage), pts0 = navFullPts(here, stop), out = false, k;
+      var gx = (safe0.r - safe0.l) * 0.04, gy = (safe0.b - safe0.t) * 0.04;
+      for (k = 0; k < pts0.length; k++) { var sp = navFullScreen(pts0[k], rot0, stage); if (sp.x < safe0.l - gx || sp.x > safe0.r + gx || sp.y < safe0.t - gy || sp.y > safe0.b + gy) { out = true; break; } }
+      if (out) why = "edge";
+      else if (now - (nav.dpAt || 0) >= DP_REFIT_MS) why = "timer";
+      else return true; /* nothing to do: leave the camera, the arrow keeps updating */
+    }
+    var rot = navFullRot(), safe = navFullSafe(stage), fit = navFullFitCalc(navFullPts(here, stop), rot, safe);
+    nav.dpKey = key; nav.dpAt = now; nav.fitKey = key; nav.programmatic = true;
+    try { liveMap.setView(fit.c, fit.z, { animate: false }); } catch (e) {}
+    /* v2.0m-dp: with the enlarged Heading up container, Leaflet's setView scrolls the stage (scrollTop ~228 px), which pushed
+       the Arrive box off the top and the bottom panel up. Put the stage (and its parents) back to scroll 0. */
+    try { for (var se = stage; se; se = se.parentNode) { if (se.scrollTop) se.scrollTop = 0; if (se.scrollLeft) se.scrollLeft = 0; } if (window.scrollY || window.scrollX) window.scrollTo(0, 0); } catch (e) {}
+    nav.programmatic = false;
+    nav.dpWhy = why;
     return true;
   }
   if (typeof window !== "undefined") setInterval(function () { /* auto-return to Follow after 10 s without touch */
