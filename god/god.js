@@ -6575,6 +6575,7 @@
     if (p.paidOther || ms === "paid_other" || ms === "unverified") return payOtherVerdict(p); /* v77.26: cash by the driver / God override only */
     if (ms === "paid") return "paid";
     if (ms === "running") return "running";
+    if (ms === "trip_done") return "trip_done"; /* v2.0m-du: trip 1..n-1 of a multi-trip ticket, paid at the last trip's close-out */
     return "unpaid"; /* ended (waiting for the QR payment) or finished unpaid */
   }
   /* v77.26 (pure, tested): a "paid another way" record counts as PAID only for cash collected by the driver
@@ -6605,6 +6606,14 @@
     var link = coords ? ' <a href="https://maps.apple.com/?q=' + encodeURIComponent(coords) + '" target="_blank" rel="noopener" style="color:#f0d48a">map</a>' : "";
     return esc(addr || coords || "spot not recorded") + link;
   }
+  /* v2.0m-du: driver closed the ride as Invoiced (nothing collected, no tip): still unpaid; cleared with Clear this ride like any unpaid ride. Pure. */
+  function godInvoicedText(p) {
+    var m = (p && p.meter) || {}, iv = p && p.invoiced && typeof p.invoiced === "object" ? p.invoiced : null;
+    if (String(m.status || "").toLowerCase() !== "invoiced" && !iv) return "";
+    var due = iv && iv.balanceDueCents != null && isFinite(+iv.balanceDueCents) ? fmtCents(+iv.balanceDueCents) : "";
+    return "Invoiced" + (due ? " · balance due " + due : "") + " · nothing collected";
+  }
+  if (typeof window !== "undefined") window.__pcsGodInvoiced = { text: godInvoicedText, status: function (p) { return meterStatusOf(p); }, flag: function (l) { return meterUnpaidFlagHtml(l); }, lines: function (p) { return meterPayLines(p); } }; /* v2.0m-du test hook */
   function meterUnpaidFlagHtml(list) {
     var rows = list.filter(function (p) { return isMeteredPay(p) && meterStatusOf(p) === "unpaid"; });
     rows.sort(function (a, b) { return payTimeOf(b) - payTimeOf(a); }); /* v75m */
@@ -6618,7 +6627,7 @@
           "<strong>" + esc(p.code) + "</strong> · " + esc(fmtFare(m, m.fareTotal)) + " · ended " + esc(m.endedAt ? fmtClock(m.endedAt) : "—") +
           " · " + esc(m.driverName || "driver") + "<br>" +
           "<strong>Pickup</strong> " + meterSpotHtml(m, "pickup") + "<br>" +
-          '<span style="color:#ff8a8a">' + (finished ? "Driver finished without payment" : "Waiting for the rider to pay (QR)") + "</span><br>" +
+          '<span style="color:#ff8a8a">' + (godInvoicedText(p) || (finished ? "Driver finished without payment" : "Waiting for the rider to pay (QR)")) + "</span><br>" +
           /* v75m: clear this ride */
           '<select class="meter-clear-sel" data-code="' + esc(p.code) + '" style="margin-top:6px;padding:8px;font-size:15px">' +
             '<option value="">Clear this ride…</option><option value="cash">Paid in cash</option><option value="other">Rider says paid another way (unverified)</option>' +
@@ -6646,7 +6655,8 @@
       lines.push('<span style="color:#ffc96b">Paid another way · ' + esc(String(o.method || "other").replace("_", " ")) + " · " + esc(fmtCents(o.amountCents)) +
         " · tip " + esc(fmtCents(Number(o.tipCents) || 0)) +
         (o.cashReceivedCents != null ? " · cash received " + esc(fmtCents(o.cashReceivedCents)) + " · change " + esc(fmtCents(Number(o.changeCents) || 0)) : "") + " · reported by " + esc(o.by || m.driverName || "driver") + " · not checked by Square</span>");
-    } else if (st === "unpaid") lines.push('<span style="color:#ff8a8a"><strong>NOT PAID</strong></span>');
+    } else if (st === "trip_done") { var tt = p.ticketTrip || {}; lines.push('<span style="color:#ffc96b"><strong>Trip ' + esc(String(tt.n || "?")) + " of " + esc(String(tt.of || "?")) + " done · paid at the close-out after the last trip</strong></span>"); /* v2.0m-du */
+    } else if (st === "unpaid") lines.push('<span style="color:#ff8a8a"><strong>NOT PAID' + (godInvoicedText(p) ? " · " + esc(godInvoicedText(p)) : "") + "</strong></span>"); /* v2.0m-du: Invoiced stays NOT PAID until marked paid */
     if (p.rideNote) lines.push(rideNoteShowHtml(p.rideNote)); /* v76d */
     if (p.meterLink && !payRecOk(p.final)) lines.push('<span style="opacity:.8">QR link ' + esc(String(p.meterLink.status || "").toLowerCase()) + "</span>");
     var rr = payRideOf(p.code) || {};

@@ -10055,6 +10055,7 @@
   function normalizeScheduleRow(id, raw) {
     var row = normalizeScheduleRow0(id, raw), lk = row && schedLinkOf(raw, row.id);
     if (lk) { row.linkGroup = lk.linkGroup; row.linkedIds = lk.linkedIds; } /* only on linked rows: unlinked rows stay exactly as before */
+    if (row && raw.sqInvoiceNumber != null && String(raw.sqInvoiceNumber).trim()) row.sqInvoiceNumber = String(raw.sqInvoiceNumber).trim(); /* v2.0m-du: ticket link only (invoiceNoOf); no bill / price / prepaid effect */
     return row;
   }
   function normalizeScheduleRow0(id, raw) {
@@ -10415,17 +10416,33 @@
   var invQr = { url: "", no: "", timer: 0 };
   function invQrRides(no) {
     var out = [], list = state.scheduledRides || [], i;
-    for (i = 0; i < list.length; i += 1) { var r = list[i]; if (r && invNorm(rideInvoiceNoFrom(r, null)) === invNorm(no)) out.push(r); }
+    for (i = 0; i < list.length; i += 1) { var r = list[i]; if (r && invNorm(rideInvoiceNoFrom(r, null) || r.sqInvoiceNumber || "") === invNorm(no)) out.push(r); } /* v2.0m-du: sqInvoiceNumber links a row to its ticket here only (no label) */
     return out;
   }
-  function invQrAmountCents(no) { /* pure-ish (tested): the invoice's own whole total, else null (blank stays blank) */
-    var rides = invQrRides(no), best = null, i, legs = {}, of = 0, legSum = 0;
+  function invQrAmountCents(no) { return invTicketTotalCents(invQrRides(no)); }
+  /* v2.0m-du (Harry 12/12): the whole invoice total of one ticket's rows, ONCE. Pure (tested).
+     - Rows with no sqInvoice object carry no money (a manual trip linked only by invoice number): skipped.
+     - Not split: every row must hold the same total (that total).
+     - Split rows (sqInvoice.leg {n, of}): if the leg carries its own subtotalCents + taxCents that differ from the row's totalCents, the row's
+       totalCents is the FULL invoice repeated on each leg: every such row must agree and it counts once (#000672: 24895, not 2 x 24895).
+       Otherwise each row's totalCents is that leg's own amount: the sum of all N legs, known only when every leg is on the board (unchanged).
+     - Anything inconsistent: null (blank stays blank). */
+  function invTicketTotalCents(rides) {
+    var best = null, i, legs = {}, of = 0, legSum = 0, full = null, nFull = 0;
+    rides = rides || [];
     for (i = 0; i < rides.length; i += 1) {
-      var q = rides[i].sqInvoice && typeof rides[i].sqInvoice === "object" ? rides[i].sqInvoice : null, m = q ? sqMoneyOf(q) : null;
+      var q = rides[i] && rides[i].sqInvoice && typeof rides[i].sqInvoice === "object" ? rides[i].sqInvoice : null;
+      if (!q) continue; /* v2.0m-du */
+      var m = sqMoneyOf(q);
       if (!m || m.totalCents == null) return null;
       if (m.subtotalCents != null && m.taxCents != null && m.subtotalCents + m.taxCents !== m.totalCents) return null;
-      if (m.split) { /* Trip n of N: the pay page bills the whole invoice = every leg; known only when all N legs are on the board */
+      if (m.split) { /* Trip n of N */
         var lg = q.leg && typeof q.leg === "object" ? q.leg : null, n = lg ? Math.round(Number(lg.n)) : 0, o = lg ? Math.round(Number(lg.of)) : 0;
+        var ls = lg ? sqCents(lg.subtotalCents) : null, lt = lg ? sqCents(lg.taxCents) : null;
+        if (ls != null && lt != null && ls + lt !== m.totalCents) { /* the row holds the full invoice, the leg its own share */
+          if (full != null && full !== m.totalCents) return null;
+          full = m.totalCents; nFull += 1; continue;
+        }
         if (!(n >= 1 && o >= 2) || (of && of !== o) || (legs[n] != null && legs[n] !== m.totalCents)) return null;
         of = o; legs[n] = m.totalCents; continue;
       }
@@ -10433,6 +10450,7 @@
       if (best != null && best !== m.totalCents) return null;
       best = m.totalCents;
     }
+    if (full != null) return of || (best != null && best !== full) ? null : full;
     if (!of) return best;
     if (best != null) return null;
     for (i = 1; i <= of; i += 1) { if (legs[i] == null) return null; legSum += legs[i]; }
@@ -16565,6 +16583,7 @@
     if (ps === "charged") return "paid";
     if (ps === "paid_other") return "paid_other";
     if (ps === "unverified" || ps === "invoice_pending") return ps; /* v77.26 */
+    if (ps === "invoiced" || ps === "trip_done") return ps; /* v2.0m-du */
     if (ps === "unpaid_finished") return "unpaid";
     return M.status === "running" ? "running" : "ended";
   }
@@ -16856,11 +16875,40 @@
       var recR = meterFareRec(M); if (recR) return { commissionCents: recCommissionCents(recR, p) }; /* r6 */
       return { commissionCents: M.prepaid ? prepaidWeekNumbers(M.prepaid, M.fare, p).commissionCents : meterCommissionCents(M.fare, p) }; }); }
     if (meterKindOf(M) === "comparison") { meterGeocodeEnds(M); cmpFinish(M, now); meterSave(); meterStopTimers(); cmpOpenEnd(M); meterClear(); render(); return; } /* v2.0m-g: end screen */ /* v2.0m-e: no price check, no pay step, no end screen */
+    var tripGo = invTripContinues(M); /* v2.0m-du: trip 1..n-1 of a multi-trip ticket: no close-out, on to the next trip */
+    if (tripGo) { invTripDone(M, tripGo, now); return; }
     meterSave();
     meterGeocodeEnds(M);
     render();
     if (!M.prepaid && meterKindOf(M) !== "comparison") meterSchedulePoll(METER_POLL_MS); /* v2.0m-e: no pay poll on a Comparison ride */ /* the rider may pay from their meter page (saved card): flip to Paid by itself */
   }
+  /* v2.0m-du (Matthew 12/12): a multi-trip ticket (several scheduled trips on one invoice number) is closed out ONCE, after the last trip.
+     Pure (tested): rows = the scheduled board, r = this trip's card. Non-final = this trip is n < of in pickup-time order AND another trip on
+     the same invoice is still not completed / cancelled. null = single trip, last trip, or no invoice number: close-out unchanged. */
+  function invTripLeft(rows, r) {
+    if (!r) return null;
+    var of = invoiceTripOf(rows || [], r);
+    if (!(of.of > 1 && of.n >= 1 && of.n < of.of)) return null;
+    var want = invoiceNoOf(r), id = String(r.id || r.key || "");
+    var left = (rows || []).filter(function (x) { return x && String(x.id || x.key || "") !== id && invoiceNoOf(x) === want && !invoiceTripCancelled(x) && String(x.status || "").toLowerCase() !== "completed"; }).length;
+    return left > 0 ? { n: of.n, of: of.of, invoiceNo: want, left: left } : null;
+  }
+  function invTripContinues(M) {
+    if (!M || !M.schedId || M.prepaid || meterKindOf(M) === "comparison") return null;
+    var r = null; try { r = schedFind(M.schedId); } catch (e) { r = null; }
+    return invTripLeft(state.scheduledRides || [], r);
+  }
+  function invTripDone(M, t, now) {
+    M.pay = { status: "trip_done", at: now, tripN: t.n, tripOf: t.of };
+    meterSave();
+    var tt = { n: t.n, of: t.of, invoiceNo: t.invoiceNo, at: now };
+    meterWrite(rideUrl(M.code), "PATCH", { ticketTrip: tt, updatedAt: now }); /* paymentStatus stays "unpaid" (End ride write): paid at the ticket's close-out */
+    meterIndexPatch(M, "trip_done", { paymentStatus: "unpaid", ticketTrip: tt });
+    meterGeocodeEnds(M);
+    state.driverNotice = "Trip " + t.n + " of " + t.of + " done. Payment is taken after trip " + t.of + ".";
+    meterClear();
+  }
+  if (typeof window !== "undefined") window.__pcsInvTrip = { left: invTripLeft };
   /* v75v: Prepaid (Square invoice) ride: straight to Paid, zero charge, no QR / card prompt. */
   function meterFinishPrepaid(M, now) {
     var pp = M.prepaid, inv = pp.invoiceNo || "";
@@ -17191,6 +17239,71 @@
     return { paidCash: { by: "driver", driverId: M.driverId || "", driverName: M.driverName || "", method: "cash", cents: amount, tipCents: tip || 0, at: now, rideCode: M.code } };
   }
   if (typeof window !== "undefined") window.__pcsPaidRule = { status: payOtherStatus, cash: paidCashRecord, badge: prepaidBadgeText };
+  /* v2.0m-du (Matthew 12/12 "I would rather have an invoiced button"): Invoiced = close the ride with nothing collected and no tip; the full
+     balance stays due. Balance due (Harry): the WHOLE ticket's Square invoice, counted once, from the synced sqInvoice the app already holds on
+     this row or on any row of the same ticket (same invoice number), by invTicketTotalCents (the same rule as the Pay invoice QR screen). Never this
+     trip's own fare on top, never once per row. No invoice anywhere on the ticket: the same amount Paid another way pre-fills
+     (cashCollectCents: the meter on a Metered ride, a set fare), else null ("no invoice amount on file"). No Square call. Pure (tested). */
+  function invTicketRows(rows, r) {
+    if (!r) return [];
+    var want = invoiceNoOf(r);
+    return [r].concat(want ? (rows || []).filter(function (x) { return x && x !== r && String(x.id || "") !== String(r.id || "") && invoiceNoOf(x) === want && !invoiceTripCancelled(x); }) : []);
+  }
+  function invTicketInvoiceCents(rows, r) {
+    var list = invTicketRows(rows, r), i, any = false;
+    for (i = 0; i < list.length; i += 1) {
+      var q = list[i].sqInvoice && typeof list[i].sqInvoice === "object" ? list[i].sqInvoice : null;
+      if (!q) continue;
+      any = true;
+      if (q.paid === true || String(q.status || "").toUpperCase() === "PAID") return null; /* the ticket's invoice is paid: not this path */
+    }
+    return any ? invTicketTotalCents(list) : null;
+  }
+  function invoicedDueCents(M, r, rows) {
+    if (!M) return null;
+    var t = invTicketInvoiceCents(rows, r);
+    if (t != null) return t;
+    var x = cashCollectCents(M, r);
+    return x != null ? x : null;
+  }
+  function meterInvoicedDue(M) { return invoicedDueCents(M, M && M.schedId && typeof schedFind === "function" ? schedFind(M.schedId) : null, state.scheduledRides || []); }
+  if (typeof window !== "undefined") window.__pcsInvoicedDue = { due: invoicedDueCents, ticket: invTicketInvoiceCents, total: invTicketTotalCents, norm: function (id, raw) { return normalizeScheduleRow(id, raw); } };
+  function meterCloseInvoiced(M, due, now) {
+    M.pay = { status: "invoiced", method: "invoiced", amountCents: 0, tipCents: 0, balanceDueCents: due, at: now, via: "other" };
+    state.meterOtherReview = ""; state.meterHighTipOk = false; state.meterTipChoice = "0";
+    M.status = "paid";
+    state.meterBusy = "";
+    state.meterOtherOpen = false;
+    state.meterForceOther = false;
+    meterSave();
+    meterStopTimers();
+    var rec = { at: now, by: M.driverName, driverId: M.driverId, balanceDueCents: due, paidCents: 0, tipCents: 0, fareTotal: meterShown(M) ? M.fare.total : meterFareRec(M).total };
+    meterWrite(rideUrl(M.code), "PATCH", Object.assign(M.endSaved === false ? meterEndFields(M) : {}, { paymentStatus: "invoiced", paidVia: "invoiced", paidOtherCents: 0, tipCents: 0,
+      balanceDueCents: due, invoicedAt: now, invoicedBy: M.driverName, invoicedByDriverId: M.driverId, updatedAt: now }));
+    meterIndexPatch(M, "invoiced", { paymentStatus: "invoiced", invoiced: rec });
+    meterUpdatePayWeek(M, { tipCents: 0, paymentStatus: "invoiced", paidVia: "invoiced", balanceDueCents: due }); /* earnings: the End ride numbers stand */
+    meterNoteFlush(M);
+    render();
+  }
+  function meterMarkInvoiced(M) {
+    var due = meterInvoicedDue(M), sig = "invoiced|0|0";
+    if (state.meterOtherReview !== sig) { state.meterOtherReview = sig; state.meterError = ""; render(); return; }
+    var go = function () { meterCloseInvoiced(M, due, Date.now()); };
+    if (!M.link || !M.link.id || state.meterForceOther) { go(); return; }
+    state.meterBusy = "Closing the QR payment link…";
+    state.meterError = "";
+    render();
+    meterPost("/meter/void", { rideCode: M.code }).then(function (data) {
+      state.meterBusy = "";
+      if (data.paid) { meterOnPaid(data); return; } /* the rider paid by QR meanwhile */
+      go();
+    }).catch(function (err) {
+      state.meterBusy = "";
+      state.meterForceOther = true;
+      state.meterError = ((err && err.message) || "Couldn't close the QR link.") + " The QR link may still be open. Tap Confirm again to save it as Invoiced anyway.";
+      render();
+    });
+  }
   function meterMarkOther() {
     var M = state.meter;
     if (!M || M.status !== "ended" || state.meterBusy) return;
@@ -17198,6 +17311,7 @@
     if (!method) { state.meterError = "Pick how the rider paid."; render(); return; }
     if (method === "cash" && !meterCashAllowed()) { state.meterOtherMethod = ""; state.meterError = "Cash isn't taken on PCS rides. Use card or the Square invoice."; render(); return; } /* v2.0d r3 */
     if (method === "test" && M.schedId) { state.meterError = "Rate comparison is off for a scheduled ride. Pick how the rider paid."; render(); return; } /* v76d */
+    if (method === "invoiced") { meterMarkInvoiced(M); return; } /* v2.0m-du */
     var r = meterOtherRead();
     var amount = r.amount, tip = r.tip;
     if (!isFinite(r.received) || r.received < 0) { state.meterError = r.cash ? "Enter the cash received (or tap Exact change)." : "Enter the amount you collected."; render(); return; }
@@ -17669,9 +17783,34 @@
     if (!meterBigAmount(M, r)) return "";
     return '<p id="meter-bigamt" role="alert" style="color:#b91c1c;font-weight:800;margin:8px 0">' + esc(meterBigWarnText(M, r)) + "</p>";
   }
+  /* v2.0m-du: Invoiced picked: no tip buttons, no amount collected; the balance due and a Review / Confirm step */
+  function meterInvoicedHtml(M, review) {
+    var due = meterInvoicedDue(M), mt = Number(M.fare && M.fare.total) || 0;
+    var dueTxt = due != null ? money(due) : "no invoice amount on file";
+    var meterDiff = due != null && meterShown(M) && due !== mt ? '<p class="fine" id="meter-invoiced-meter">From the ride’s invoice. Meter reading ' + esc(money(mt)) + ".</p>" : "";
+    var note = rideNoteBoxHtml("meter-note", state.meterNoteDraft != null ? state.meterNoteDraft : M.rideNote);
+    if (review) return '<div class="card" id="meter-other-card"><p class="tag">Confirm Invoiced</p>' +
+      '<p id="meter-other-review" role="status" style="font-weight:800;font-size:1.1em;margin:8px 0">Invoiced · balance due ' + esc(dueTxt) + "</p>" +
+      '<p class="fine" id="meter-invoiced-review-note">Nothing collected · no tip · paid $0.00</p>' + meterDiff +
+      (rideNoteClean(state.meterNoteDraft) ? '<p id="meter-review-note" style="background:#fff;color:#111;font-size:18px;font-weight:600;padding:8px;border-radius:8px;white-space:pre-wrap"><strong>Notes:</strong> ' + esc(rideNoteClean(state.meterNoteDraft)) + "</p>" : "") +
+      '<button class="btn" type="button" id="meter-other-yes"' + (state.meterBusy ? " disabled" : "") + ">Confirm</button>" +
+      '<button class="btn secondary" type="button" id="meter-other-change">Change</button></div>';
+    var methods = (meterCashAllowed() ? [["cash", "Cash"]] : []).concat([["card_machine", "Card machine"], ["other", "Other"], ["invoiced", "Invoiced"]]).concat(M && M.schedId ? [] : [["test", "Rate comparison"]]);
+    return '<div class="card" id="meter-other-card">' +
+      '<p class="tag">Paid another way</p>' +
+      '<p class="fine" id="meter-other-fare">Fare: <strong>' + esc(meterMoneyShown(M, M.fare.total)) + "</strong></p>" +
+      '<div class="meter-methods" role="group" aria-label="How the rider paid">' +
+      methods.map(function (m) { return '<button class="btn secondary meter-method" type="button" data-method="' + m[0] + '" aria-pressed="' + (state.meterOtherMethod === m[0] ? "true" : "false") + '">' + m[1] + "</button>"; }).join("") + "</div>" +
+      '<p id="meter-invoiced-due" role="status" style="font-weight:900;font-size:1.3em;margin:6px 0">Balance due: ' + esc(dueTxt) + "</p>" + meterDiff +
+      '<p class="fine" id="meter-invoiced-note">Nothing is collected now and no tip is added. The ride is saved as Invoiced with the full balance due.</p>' +
+      note +
+      '<button class="btn" type="button" id="meter-other-yes"' + (state.meterBusy ? " disabled" : "") + ">Review</button>" +
+      '<button class="btn ghost" type="button" id="meter-other-no">Cancel</button>' +
+      "</div>";
+  }
   function meterOtherHtml(M) {
     var draft = state.meterOtherDraft || {};
-    var methods = (meterCashAllowed() ? [["cash", "Cash"]] : []).concat([["card_machine", "Card machine"], ["other", "Other"]]).concat(M && M.schedId ? [] : [["test", "Rate comparison"]]); /* v76d: never on a scheduled ride */ /* v72x.1 test ride; v73 label "Rate comparison" (same $0 accounting, paidVia stays "test") */
+    var methods = (meterCashAllowed() ? [["cash", "Cash"]] : []).concat([["card_machine", "Card machine"], ["other", "Other"], ["invoiced", "Invoiced"]]).concat(M && M.schedId ? [] : [["test", "Rate comparison"]]); /* v76d: never on a scheduled ride */ /* v72x.1 test ride; v73 label "Rate comparison" (same $0 accounting, paidVia stays "test") */
     var r = meterOtherRead(true);
     var cash = r.cash;
     var sig = [r.method, r.received, r.tip].join("|");
@@ -17682,6 +17821,7 @@
       var on = r.choice === c;
       return '<button type="button" class="btn ' + (on ? "" : "ghost ") + 'meter-tip-chip" data-tip="' + c + '" aria-pressed="' + on + '">' + (on ? "\u2713 " : "") + label + "</button>";
     };
+    if (r.method === "invoiced") return meterInvoicedHtml(M, state.meterOtherReview === "invoiced|0|0"); /* v2.0m-du */
     if (review) {
       return '<div class="card" id="meter-other-card"><p class="tag">Confirm payment</p>' +
         '<p id="meter-other-review" role="status" style="font-weight:800;font-size:1.1em;margin:8px 0">Fare ' + esc(money(r.fare)) + " + tip " + esc(money(r.tip)) + " = " + esc(money(r.fare + r.tip)) +
@@ -17763,6 +17903,16 @@
     var P = M.pay || {};
     if (M.status === "paid") {
       var paidOther = P.status === "paid_other" || P.status === "unverified", unver = P.status === "unverified"; /* v77.26 */
+      if (P.status === "invoiced") return ( /* v2.0m-du */
+        '<section id="meter-paid" class="meter-invoiced">' + meterTestTag(M) +
+        '<p class="tag">' + (meterShown(M) ? "Metered ride " : "Ride ") + esc(M.code) + "</p>" +
+        '<p class="meter-paid" id="meter-paid-amount" style="color:#f0d48a">Invoiced · balance due ' + (P.balanceDueCents != null ? money(P.balanceDueCents) : "not on file") + "</p>" +
+        '<p class="meter-sub" id="meter-paid-detail">Not paid yet · nothing collected · no tip</p>' +
+        meterBreakdownHtml(M) +
+        rideNoteBoxHtml("meter-note-paid", state.meterNoteDraft != null ? state.meterNoteDraft : M.rideNote) +
+        '<button class="btn" type="button" id="meter-note-save">Save note</button><p class="fine" id="meter-note-msg" role="status">' + esc(state.meterNoteMsg || "") + "</p>" +
+        '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
+        "</section>");
       if (P.prepaid) return ( /* v75v */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
@@ -17944,9 +18094,9 @@
     ensureMeterStyle();
     var f = M.fare || meterFare(M);
     return '<button class="meter-bar" type="button" id="meter-reopen">' +
-      (meterNumHidden(M) || !ridePriceOk(M) ? (M.status === "running" ? "Ride running · Open" : M.status === "paid" ? "Ride paid · Open" : meterEndedPaidInfo(M) ? "Ride ended · Open to finish" : "Ride ended · Open to get paid") : /* v2.0d r2: not a Metered ride, so never "Metered ride ..." */
+      (meterNumHidden(M) || !ridePriceOk(M) ? (M.status === "running" ? "Ride running · Open" : M.status === "paid" ? (M.pay && M.pay.status === "invoiced" ? "Ride invoiced · Open" : "Ride paid · Open") : meterEndedPaidInfo(M) ? "Ride ended · Open to finish" : "Ride ended · Open to get paid") : /* v2.0d r2: not a Metered ride, so never "Metered ride ..." */
       M.status === "running" ? 'Metered ride running · <span id="meter-bar-fare">' + meterMoneyShown(M, f.sub) + "</span> · Open" :
-        M.status === "paid" ? "Metered ride paid · Open" : "Metered ride ended · " + meterMoneyShown(M, f.total) + " · Open to get paid") + "</button>";
+        M.status === "paid" ? (M.pay && M.pay.status === "invoiced" ? "Metered ride invoiced · Open" : "Metered ride paid · Open") : "Metered ride ended · " + meterMoneyShown(M, f.total) + " · Open to get paid") + "</button>";
   }
   /* ---------- v71: optional DESTINATION + road route on the map + ETA (metered ride) ----------
      Optional on the Start screen and any time during the ride (map chip "+ Destination" or the card under the map).
