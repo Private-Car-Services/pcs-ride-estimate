@@ -4321,7 +4321,23 @@
     go.addEventListener("click", function () { w.remove(); openDriverLog("day:" + md + ":" + (kind || "insp-post")); });
     b.appendChild(t); b.appendChild(dt); b.appendChild(go); w.appendChild(b); document.body.appendChild(w);
   }
-  function missedPostDay() { var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); return !(p && Number(p.at) >= Number(x.at)); }).sort(); return ds[0] || null; }
+  function missedPostDay(soft) { /* v2.0m-dw (Matthew 12/13): a shift still open past midnight is never blocked; soft=true returns that day so he gets the OPTION of its post-trip */
+    var mr = {}; try { mr = readMilesLocal() || {}; } catch (e) {}
+    var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); if (p && Number(p.at) >= Number(x.at)) return false;
+      var open = false; try { var r = mr[d]; open = !!(r && Number(r.shiftStartAt) > 0 && !shiftClosed(r)); } catch (e) {} return soft ? open : !open; }).sort(); return ds[0] || null; }
+  function missedInspOffer(md) { /* v2.0m-dw: optional, never during a ride or the meter, once per day per app session */
+    try { if (driverMidRide() || meterActive()) return; } catch (e) {}
+    if (state.missedOfferShown === md || document.getElementById("pcs-missed-insp")) return; state.missedOfferShown = md;
+    var w = document.createElement("div"); w.id = "pcs-missed-insp"; w.setAttribute("role", "dialog");
+    w.style.cssText = "position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;";
+    var b = document.createElement("div"); b.style.cssText = "background:#fff;color:#111;border:3px solid #2e7d32;border-radius:12px;max-width:420px;width:100%;padding:18px;text-align:center;font:16px system-ui,-apple-system,sans-serif;";
+    var t = document.createElement("div"); t.style.cssText = "font-weight:800;margin-bottom:8px;"; t.textContent = "Your shift went past midnight. Do the post-trip inspection for " + missedInspMMDDYY(md) + " now?";
+    var go = document.createElement("button"); go.type = "button"; go.textContent = "Do post-trip now"; go.style.cssText = "width:100%;min-height:48px;background:#2e7d32;color:#fff;border:0;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;margin-bottom:10px;";
+    go.addEventListener("click", function () { w.remove(); openDriverLog("day:" + md + ":insp-post"); });
+    var no = document.createElement("button"); no.type = "button"; no.textContent = "Not now"; no.style.cssText = "width:100%;min-height:48px;background:#fff;color:#1b5e20;border:2px solid #2e7d32;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;";
+    no.addEventListener("click", function () { w.remove(); });
+    b.appendChild(t); b.appendChild(go); b.appendChild(no); w.appendChild(b); document.body.appendChild(w);
+  }
   function availFlow() {
     qd.washAsk = false; /* v77.9 */
     /* v2.0m-cr (Matthew 12/10): the one-pre-trip-per-vehicle-per-day rule (preTripState, "day") reads the SERVER clock, which was synced only at the login gate and is gone after an app reload and 6 h after login: Offline -> Available then fell to the shift rules and a post-trip earlier the same day asked for a second pre-trip. Re-sync it here, capped at 4 s (never hangs Available). */
@@ -4330,6 +4346,7 @@
       if (dvirBlock()) { qd.brkMsg = availBlockMsg(dvirBlock()); render(); return; }
       if (vmBlocksNow().length) { qd.brkMsg = vmBlockMsg(); render(); return; } /* v2.0f maintenance hard block */
       var md = missedPostDay();
+      if (!md) { var mds = missedPostDay(true); if (mds) missedInspOffer(mds); } /* v2.0m-dw: option, not a demand */
       if (md) { state.availAfterMissed = md; /* v2.0m-t (Matthew): hard block, all drivers, no skip: missed post-trip first, then today's pre-trip */ state.availAfterPre = false; qd.brkMsg = "You did not do the post-trip for your shift on " + md + ". Do it now. Then do today\u2019s pre-trip."; render(); missedInspPopup(md, "insp-post"); return; }
       if (!preTripDoneToday()) { state.availAfterPre = true; qd.brkMsg = "Complete today\u2019s pre-trip inspection to go Available."; render(); openDriverLog("day:" + dlToday() + ":insp"); return; }
       var vb = vehAvailBlocks();
