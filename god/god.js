@@ -1206,8 +1206,8 @@
   }
   function schedEstSetFare(r) { return !!r && r.fixedFare === true && r.fareBeforeTax != null && isFinite(Number(r.fareBeforeTax)) && Number(r.fareBeforeTax) > 0; }
   function schedEstKey(r) {
-    var st = (r && r.stopsGeo || [])[0], d = schedEstDisc(r);
-    return ["v1", r.pickup || "", r.pickupLat == null ? "" : r.pickupLat, r.dropoff || "", r.dropoffLat == null ? "" : r.dropoffLat, st ? st.address : "",
+    var sts = (r && r.stopsGeo || []), st = sts[0], d = schedEstDisc(r); /* v2.0m-ea: stops 2+ join the key; 0 or 1 stop keeps the same key */
+    return ["v1", r.pickup || "", r.pickupLat == null ? "" : r.pickupLat, r.dropoff || "", r.dropoffLat == null ? "" : r.dropoffLat, st ? st.address + sts.slice(1).map(function (x) { return " \u00bb " + (x && x.address || ""); }).join("") : "",
       r.start || "", schedEstSetFare(r) ? "F" + Number(r.fareBeforeTax) : "", d ? JSON.stringify(d) : "", r.trip ? JSON.stringify(r.trip) : ""].join("|");
   }
   function schedEstCalc(r, miles, minutes) {
@@ -1262,13 +1262,31 @@
   /* ---------- v75r: change a scheduled ride's drop-off / stop from the board (Google Places search via the Worker) ----------
      Saved on /rides/PCSCALND/{id} with dropoffEdited:true so the calendar sync never overwrites it. The driver app picks it up
      on its next refresh: new route, turn-by-turn and estimate; the meter charges for where the rider actually gets out. */
-  var dbDrop = { id: "", field: "drop", list: [], seq: 0, timer: 0, sess: "" };
+  var dbDrop = { id: "", field: "drop", list: [], seq: 0, timer: 0, sess: "", idx: 0 };
+  /* v2.0m-ea (Matthew 12/13): more than one stop. The ride's stops in order (stopsGeo, else the old stops text list), max 5 */
+  function dbStopsOf(r) {
+    var out = [];
+    if (r && Array.isArray(r.stopsGeo)) r.stopsGeo.forEach(function (x) { if (x && String(x.address || "").trim()) out.push({ address: String(x.address).trim(), lat: x.lat != null && isFinite(+x.lat) ? +x.lat : null, lng: x.lng != null && isFinite(+x.lng) ? +x.lng : null }); });
+    if (!out.length && r && r.stops) (Array.isArray(r.stops) ? r.stops : String(r.stops).split("\n")).forEach(function (t) { t = String(t || "").trim(); if (t) out.push({ address: t, lat: null, lng: null }); });
+    return out.slice(0, 5);
+  }
+  function dbStopsBoxHtml(r) {
+    var s = dbStopsOf(r), i = dbDrop.idx, h = "";
+    if (!s.length) return "";
+    if (s.length > 1 || i >= s.length) h += '<ol id="db-stops-list" style="margin:0 0 8px;padding-left:24px;color:#111">' + s.map(function (x, k) {
+      return '<li style="margin:4px 0;font-size:16px' + (k === i ? ';font-weight:800' : '') + '">' + esc(x.address) + ' <button type="button" class="db-stop-pick" data-k="' + k + '" style="min-height:40px;padding:4px 12px;border-radius:8px;border:2px solid #0b3d23;background:#fff;color:#0b3d23;font-weight:800;cursor:pointer">Change</button></li>';
+    }).join("") + "</ol>";
+    h += '<p id="db-stop-which" style="margin:0 0 6px;font-weight:800;color:#0b3d23">' + (i < s.length ? "Changing stop " + (i + 1) : "Adding stop " + (i + 1)) + "</p>";
+    if (s.length < 5 && i < s.length) h += '<button type="button" id="db-stop-add" style="display:block;width:100%;min-height:48px;font-size:18px;font-weight:800;border-radius:12px;margin:0 0 8px;cursor:pointer;background:#fff;color:#0b3d23;border:2px solid #0b3d23">+ Add another stop</button>';
+    return h;
+  }
+  function dbStopsBoxPaint(r) { var b = document.getElementById("db-stops-box"); if (b) b.innerHTML = dbStopsBoxHtml(r); }
   function dbDropRow(id) { var row = null; (state.calendar || []).forEach(function (r) { if (r && r.id === id) row = r; }); return row; }
   function dbDropClose() { var m = document.getElementById("db-drop-modal"); if (m) m.remove(); dbDrop.id = ""; }
   function dbDropOpen(id, field) {
     var r = dbDropRow(id); if (!r) return;
     dbDropClose();
-    dbDrop.id = id; dbDrop.field = field === "stop" ? "stop" : field === "pick" ? "pick" : "drop"; /* v75t: pick = pickup */ dbDrop.list = [];
+    dbDrop.id = id; dbDrop.field = field === "stop" ? "stop" : field === "pick" ? "pick" : "drop"; /* v75t: pick = pickup */ dbDrop.list = []; dbDrop.idx = 0; /* v2.0m-ea: stop 1 first */
     var cur = dbDrop.field === "stop" ? ((r.stopsGeo && r.stopsGeo[0] && r.stopsGeo[0].address) || (r.stops && r.stops[0]) || "") : dbDrop.field === "pick" ? (r.pickup || "") : (r.dropoff || "");
     var big = "display:block;width:100%;min-height:56px;font-size:20px;font-weight:800;border-radius:12px;margin:8px 0;cursor:pointer;";
     var m = document.createElement("div");
@@ -1278,6 +1296,7 @@
       '<button type="button" id="db-drop-close" style="' + big + 'background:#0b3d23;color:#fff;border:0;margin-top:0">Close</button>' +
       '<h2 style="margin:4px 0 6px;color:#0b3d23">' + (dbDrop.field === "stop" ? "Stop" : dbDrop.field === "pick" ? "Pickup" : "Drop-off") + " \u00b7 " + esc(r.rider || "ride") + "</h2>" +
       '<p style="margin:0 0 8px;color:#374151">Pickup: ' + esc(r.pickup || "") + "</p>" +
+      (dbDrop.field === "stop" ? '<div id="db-stops-box">' + dbStopsBoxHtml(r) + "</div>" : "") + /* v2.0m-ea: the stops in order + Add another stop */
       '<label for="db-drop-q" style="display:block;font-weight:800;color:#111;margin:0 0 4px">Search a place or type the address</label>' +
       '<input id="db-drop-q" type="text" autocomplete="off" spellcheck="false" value="' + esc(cur) + '" style="width:100%;font-size:18px;padding:10px;border:2px solid #0b3d23;border-radius:10px;background:#fff;color:#111">' +
       '<div id="db-drop-list"></div>' +
@@ -1323,6 +1342,14 @@
     });
     var clr = document.getElementById("db-drop-clear");
     if (clr) clr.addEventListener("click", function () { dbDropSave("", null, null); });
+    if (dbDrop.field === "stop") m.addEventListener("click", function (ev) { /* v2.0m-ea: pick which stop to change, or add one more */
+      var t = ev.target && ev.target.closest ? ev.target.closest(".db-stop-pick,#db-stop-add") : null; if (!t) return;
+      var rr = dbDropRow(dbDrop.id), s = dbStopsOf(rr);
+      if (t.id === "db-stop-add") { dbDrop.idx = s.length; q.value = ""; } else { dbDrop.idx = +t.getAttribute("data-k") || 0; q.value = (s[dbDrop.idx] || {}).address || ""; }
+      dbDrop.list = []; var l = document.getElementById("db-drop-list"); if (l) l.innerHTML = "";
+      dbStopsBoxPaint(rr);
+      try { q.focus(); } catch (e) {}
+    });
   }
   function dbDropPt(text, lat, lng) {
     if (lat != null && lng != null && isFinite(+lat) && isFinite(+lng)) return Promise.resolve({ lat: +lat, lng: +lng });
@@ -1334,9 +1361,8 @@
   function dbDropEstimate(r) {
     if (GEST.setFare(r)) return Promise.resolve(GEST.calc(r, 0, 0));
     if (!r.dropoff) return Promise.resolve(null);
-    var st = (r.stopsGeo || [])[0];
     var jobs = [dbDropPt(r.pickup, r.pickupLat, r.pickupLng)];
-    if (st) jobs.push(dbDropPt(st.address, st.lat, st.lng));
+    (r.stopsGeo || []).forEach(function (st) { if (st) jobs.push(dbDropPt(st.address, st.lat, st.lng)); }); /* v2.0m-ea: via every stop, in order */
     jobs.push(dbDropPt(r.dropoff, r.dropoffLat, r.dropoffLng));
     return Promise.all(jobs).then(function (pts) {
       if (pts.some(function (p) { return !p; })) return null;
@@ -1349,7 +1375,12 @@
     var now = Date.now(), t = String(text || "").trim().slice(0, 400), patch;
     var lbl = field === "stop" ? "Stop" : field === "pick" ? "Pickup" : "Drop-off";
     if (field === "pick") patch = { pickup: t, pickupLat: ok(lat) ? +lat : null, pickupLng: ok(lng) ? +lng : null, pickupEdited: true, pickupEditedBy: "god", pickupEditedAt: now, updatedAt: now }; /* v75t */
-    else if (field === "stop") patch = { stops: t ? [t] : [], stopsGeo: t ? [{ address: t, lat: ok(lat) ? +lat : null, lng: ok(lng) ? +lng : null }] : [], stopsEdited: true, stopsEditedBy: "god", stopsEditedAt: now, updatedAt: now };
+    else if (field === "stop") { /* v2.0m-ea: change / add / remove the chosen stop; the other stops stay in order (one stop saves as before) */
+      var sa = dbStopsOf(r), si = Math.max(0, Math.min(Number(dbDrop.idx) || 0, sa.length));
+      if (t) sa[si] = { address: t, lat: ok(lat) ? +lat : null, lng: ok(lng) ? +lng : null }; else if (si < sa.length) sa.splice(si, 1);
+      sa = sa.slice(0, 5);
+      patch = { stops: sa.map(function (x) { return x.address; }), stopsGeo: sa, stopsEdited: true, stopsEditedBy: "god", stopsEditedAt: now, updatedAt: now };
+    }
     else patch = { dropoff: t, dropoffLat: ok(lat) ? +lat : null, dropoffLng: ok(lng) ? +lng : null, dropoffEdited: true, dropoffEditedBy: "god", dropoffEditedAt: now, updatedAt: now };
     var msg = function (txt) { var m = document.getElementById("db-drop-msg"); if (m) m.textContent = txt; };
     var est = function (txt) { var m = document.getElementById("db-drop-est"); if (m) { m.style.display = "block"; m.textContent = txt; } };
@@ -1357,6 +1388,10 @@
     return godFetch(calendarUrl(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(function (res) {
       if (!res.ok) throw new Error("save");
       Object.keys(patch).forEach(function (k) { r[k] = patch[k]; });
+      if (field === "stop" && dbDrop.id === id) { /* v2.0m-ea: the list shows the saved stops */
+        var sn = dbStopsOf(r); if (!t) { dbDrop.idx = Math.max(0, Math.min(dbDrop.idx, sn.length - 1)); var qq = document.getElementById("db-drop-q"); if (qq) qq.value = (sn[dbDrop.idx] || {}).address || ""; }
+        dbStopsBoxPaint(r);
+      }
       msg("");
       est(lbl + " saved. Figuring the new price\u2026");
       return dbDropEstimate(r).then(function (e) {
@@ -8563,7 +8598,8 @@
           '<div class="db-badges">' + (st === "canceled" || st === "cancelled" ? '<span class="db-tag db-tag-cancel">' + esc(drvCancelTag(r)) + '</span>' : dbPayPillHtml(r) + (typeof smscPillHtml === "function" ? smscPillHtml(smscPhoneOf(r), clientFullName(r)) : "") + badge) + "</div>" + /* v2.0c: one tidy wrapping row */
           '<div class="day-card-body"' + (dbCards[r.id] ? ' style="display:none"' : "") + ">" +
           '<p class="day-line"><span>Pickup</span> ' + esc(r.pickup || "—") + "</p>" +
-          ((r.stopsGeo && r.stopsGeo[0] && r.stopsGeo[0].address) || (r.stops && r.stops[0]) ? '<p class="day-line"><span>Stop</span> ' + esc((r.stopsGeo && r.stopsGeo[0] && r.stopsGeo[0].address) || r.stops[0]) + "</p>" : "") +
+          (dbStopsOf(r).length > 1 ? dbStopsOf(r).map(function (x, k) { return '<p class="day-line db-stop-n"><span>Stop ' + (k + 1) + "</span> " + esc(x.address) + "</p>"; }).join("") : /* v2.0m-ea: 2+ stops in order */
+          ((r.stopsGeo && r.stopsGeo[0] && r.stopsGeo[0].address) || (r.stops && r.stops[0]) ? '<p class="day-line"><span>Stop</span> ' + esc((r.stopsGeo && r.stopsGeo[0] && r.stopsGeo[0].address) || r.stops[0]) + "</p>" : "")) +
           '<p class="day-line"><span>Drop-off</span> ' + esc(r.dropoff || "Add the drop-off") + (r.dropoffEdited ? ' <span class="fine">(set in ' + (r.dropoffEditedBy === "driver" ? "driver app" : "God mode") + ")</span>" : "") + "</p>" +
           (GEST.setFare(r) ? '<p class="day-line db-est" id="db-est-' + esc(r.id) + '"><span>Price</span> ' + esc(GEST.calc(r, 0, 0).text) + "</p>"
             : GEST.saved(r) ? '<p class="day-line db-est" id="db-est-' + esc(r.id) + '"><span>Estimate</span> ' + esc(GEST.saved(r).text) + "</p>" : "") + /* v75s */

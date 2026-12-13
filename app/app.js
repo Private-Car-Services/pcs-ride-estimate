@@ -10902,8 +10902,8 @@
   }
   function schedEstSetFare(r) { return !!r && r.fixedFare === true && r.fareBeforeTax != null && isFinite(Number(r.fareBeforeTax)) && Number(r.fareBeforeTax) > 0; }
   function schedEstKey(r) {
-    var st = (r && r.stopsGeo || [])[0], d = schedEstDisc(r);
-    return ["v1", r.pickup || "", r.pickupLat == null ? "" : r.pickupLat, r.dropoff || "", r.dropoffLat == null ? "" : r.dropoffLat, st ? st.address : "",
+    var sts = (r && r.stopsGeo || []), st = sts[0], d = schedEstDisc(r); /* v2.0m-ea: stops 2+ join the key; 0 or 1 stop keeps the same key */
+    return ["v1", r.pickup || "", r.pickupLat == null ? "" : r.pickupLat, r.dropoff || "", r.dropoffLat == null ? "" : r.dropoffLat, st ? st.address + sts.slice(1).map(function (x) { return " \u00bb " + (x && x.address || ""); }).join("") : "",
       r.start || "", schedEstSetFare(r) ? "F" + Number(r.fareBeforeTax) : "", d ? JSON.stringify(d) : "", r.trip ? JSON.stringify(r.trip) : ""].join("|");
   }
   function schedEstCalc(r, miles, minutes) {
@@ -11036,9 +11036,15 @@
     return schedPatch(id, { pickup: String(text || "").slice(0, 400), pickupLat: isCoord(lat) ? +lat : null, pickupLng: isCoord(lng) ? +lng : null,
       pickupEdited: true, pickupEditedBy: "driver", pickupEditedAt: Date.now() });
   }
-  function schedSaveStop(id, text, lat, lng) {
+  function schedSaveStop(id, text, lat, lng, idx) {
     if (state.schedEst) delete state.schedEst[id];
     var t = String(text || "").trim().slice(0, 400);
+    var cur = ((schedFind(id) || {}).stopsGeo || []).slice(0, 5).map(function (x) { return { address: x.address, lat: x.lat, lng: x.lng }; }), si = Math.max(0, Math.min(Number(idx) || 0, cur.length));
+    if (cur.length > 1 || si > 0) { /* v2.0m-ea: 2+ stops: change / remove only this one, the others stay in order */
+      if (t) cur[si] = { address: t, lat: isCoord(lat) ? +lat : null, lng: isCoord(lng) ? +lng : null }; else if (si < cur.length) cur.splice(si, 1);
+      cur = cur.slice(0, 5);
+      return schedPatch(id, { stops: cur.map(function (x) { return x.address; }), stopsGeo: cur, stopsEdited: true, stopsEditedBy: "driver", stopsEditedAt: Date.now() });
+    }
     return schedPatch(id, { stops: t ? [t] : [], stopsGeo: t ? [{ address: t, lat: isCoord(lat) ? +lat : null, lng: isCoord(lng) ? +lng : null }] : [], stopsEdited: true, stopsEditedBy: "driver", stopsEditedAt: Date.now() });
   }
   var schedGeoCache = {};
@@ -11061,9 +11067,8 @@
     var key = schedEstKey(r), E = state.schedEst[r.id];
     if (E && E.key === key) return;
     state.schedEst[r.id] = { key: key, text: "Estimating\u2026" };
-    var st = r.stopsGeo && r.stopsGeo[0];
     var jobs = [schedPt(r.pickup, r.pickupLat, r.pickupLng)];
-    if (st) jobs.push(schedPt(st.address, st.lat, st.lng));
+    (r.stopsGeo || []).forEach(function (st) { if (st) jobs.push(schedPt(st.address, st.lat, st.lng)); }); /* v2.0m-ea: via every stop, in order */
     jobs.push(schedPt(r.dropoff, r.dropoffLat, r.dropoffLng));
     Promise.all(jobs).then(function (pts) {
       if (pts.some(function (p) { return !p; })) return null;
@@ -12408,7 +12413,9 @@
     });
     if (M && M.stop && isCoord(M.stop.lat) && isCoord(M.stop.lng)) {
       var ms = { lat: +M.stop.lat, lng: +M.stop.lng, label: [M.stop.label, M.stop.sub].filter(Boolean).join(", "), done: !!M.stopDone };
-      if (out.length) out[0] = ms; else out.push(ms);
+      var mi = Number(M.stopIdx) || 0; /* v2.0m-ea: the stop the meter is on now; the ones before it are done */
+      if (mi > 0 && out.length > mi) { for (var k = 0; k < mi; k += 1) out[k].done = true; out[mi] = ms; }
+      else if (out.length) out[0] = ms; else out.push(ms);
     }
     return out.slice(0, 5);
   }
@@ -13058,7 +13065,8 @@
       (open ? '<div class="na-prof" id="sched-arr-prof"><p><strong>Rider:</strong> ' + esc(name) + "</p>" +
         (ph ? '<p><strong>Phone:</strong> <a href="tel:' + esc(ph) + '">' + esc(ph) + "</a></p>" : "") +
         "<p><strong>Pickup:</strong> " + esc(r.pickup || "") + "</p>" +
-        (st ? "<p><strong>Stop:</strong> " + esc(st.address) + "</p>" : "") +
+        ((r.stopsGeo || []).length > 1 ? r.stopsGeo.map(function (x, k) { return "<p><strong>Stop " + (k + 1) + ":</strong> " + esc(x.address) + "</p>"; }).join("") : /* v2.0m-ea */
+        (st ? "<p><strong>Stop:</strong> " + esc(st.address) + "</p>" : "")) +
         "<p><strong>Drop-off:</strong> " + esc(r.dropoff || "Add it in the ride card") + "</p>" +
         (r.prepaid ? "<p><strong>" + esc(prepaidBadgeText(prepaidOf(r))) + "</strong></p>" : r.payMethod === "cash" && meterCashAllowed() ? /* v2.0d r3b: owner only */  "<p><strong>Cash ride: collect payment at drop-off</strong>" + (r.fareBeforeTax != null ? " ($" + (Number(r.fareBeforeTax) + (Number(r.taxFees) || 0)).toFixed(2) + ")" : "") + "</p>" : "") /* v77.10 */ +
         (r.notes ? "<p><strong>Notes:</strong> " + esc(r.notes) + "</p>" : "") + "</div>" : "") +
@@ -13120,6 +13128,14 @@
     if (!dest) return "";
     if (isAppleTouchDevice()) return "maps://?daddr=" + (exact ? dest : encodeURIComponent(dest)) + "&dirflg=d";
     return "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(dest) + "&travelmode=driving";
+  }
+  /* v2.0m-ea (Matthew 12/13): more than one stop. Each stop in order with its own Navigate link */
+  function schedStopsHtml(r) {
+    return (r.stopsGeo || []).map(function (x, k) {
+      var nav = schedNavUrl(x.address, x.lat, x.lng);
+      return '<p class="sched-stop-n" style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Stop ' + (k + 1) + ":</strong> " + esc(x.address) +
+        (nav ? ' <a class="sched-stop-nav" data-stop-n="' + (k + 1) + '" href="' + esc(nav) + '"' + (/^maps:/.test(nav) ? "" : ' target="_blank" rel="noopener"') + ' style="color:#0b3d23;font-weight:800;text-decoration:underline;white-space:nowrap">Navigate</a>' : "") + "</p>";
+    }).join("");
   }
   function schedEditHtml(r) {
     var E = state.schedEdit;
@@ -13199,7 +13215,8 @@
         '<div id="sched-rider-home">' + schedRiderLineHtml(r) + "</div>" +
         '<div id="sched-bill-home">' + schedBillHostHtml(r, inTrip || onMeter) + "</div>" +
         '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Pickup:</strong> ' + esc(r.pickup || "\u2014") + "</p>" +
-        (st ? '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Stop:</strong> ' + esc(st.address) + "</p>" : "") +
+        ((r.stopsGeo || []).length > 1 ? schedStopsHtml(r) : /* v2.0m-ea: 2+ stops in order, each with Navigate */
+        (st ? '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Stop:</strong> ' + esc(st.address) + "</p>" : "")) +
         '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Drop-off:</strong> ' + (r.dropoff ? esc(r.dropoff) : '<span style="color:#7c2d12;font-weight:700">Add the drop-off</span>') + "</p>" +
         (est ? '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Estimate:</strong> <span id="sched-est-' + esc(r.id) + '">' + esc(est) + "</span></p>" : "") +
         (notes ? '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Calendar note:</strong> ' + esc(notes) + "</p>" : "") +
@@ -13281,16 +13298,17 @@
     if (!r) return Promise.resolve();
     if (state.meter) { schedMsgFor(id, "Finish the current metered ride first."); return Promise.resolve(); }
     if (!canGoOnline()) { schedMsgFor(id, "Tap Available at the top, then tap this button again."); return Promise.resolve(); }
-    var st = (r.stopsGeo || [])[0];
+    var st = (r.stopsGeo || [])[0], more = (r.stopsGeo || []).slice(1, 5);
     return Promise.all([
       r.dropoff ? schedPt(r.dropoff, r.dropoffLat, r.dropoffLng) : Promise.resolve(null),
       st ? schedPt(st.address, st.lat, st.lng) : Promise.resolve(null)
-    ]).then(function (pts) {
+    ].concat(more.map(function (x) { return schedPt(x.address, x.lat, x.lng); }))).then(function (pts) { /* v2.0m-ea: stops 2+ too */
       if (pts[0]) state.meterDestPending = { label: String(r.dropoff).split(",")[0], sub: String(r.dropoff).split(",").slice(1).join(",").trim(), lat: pts[0].lat, lng: pts[0].lng };
       if (pts[1]) state.meterStopPending = { label: String(st.address).split(",")[0], sub: String(st.address).split(",").slice(1).join(",").trim(), lat: pts[1].lat, lng: pts[1].lng };
+      state.meterStopsNextPending = more.map(function (x, k) { var p = pts[k + 2]; return p ? { label: String(x.address).split(",")[0], sub: String(x.address).split(",").slice(1).join(",").trim(), lat: p.lat, lng: p.lng, i: k + 1 } : null; }).filter(Boolean); /* v2.0m-ea: next stops in order */
       if (meterSetFareOk(r)) state.meterSchedPending = id; else state.schedStartId = id;
       meterStart();
-      state.meterSchedPending = null; state.schedStartId = "";
+      state.meterSchedPending = null; state.schedStartId = ""; state.meterStopsNextPending = null; /* v2.0m-ea */
       if (state.meter && state.meter.schedId === id) {
         schedTripSave(null);
         state.schedMsg = "";
@@ -16742,6 +16760,8 @@
     state.meterTripPending = null;
     var pst = state.meterStopPending;
     if (pst && isCoord(pst.lat) && isCoord(pst.lng)) M.stop = { label: String(pst.label || ""), sub: String(pst.sub || ""), lat: +pst.lat, lng: +pst.lng };
+    var psn = state.meterStopsNextPending; /* v2.0m-ea: a scheduled ride's stops 2+ wait in order; the meter moves to the next once one is reached */
+    if (Array.isArray(psn) && psn.length) { if (M.stop) { M.stopIdx = 0; M.stopsNext = psn.slice(); } else { var p0 = psn[0]; M.stop = { label: p0.label, sub: p0.sub, lat: +p0.lat, lng: +p0.lng }; M.stopIdx = p0.i; M.stopsNext = psn.slice(1); } }
     state.meterStopPending = null; state.meterEst = null; state.meterDestTarget = "";
     state.meterDestPending = null; state.meterDestEdit = false; state.meterDestQ = ""; state.meterDestList = [];
     state.meter = M;
@@ -18576,7 +18596,11 @@
     if (!from) return;
     meterRouteBusy = true; var seq = ++meterRouteSeq;
     var to = { lat: +M.dest.lat, lng: +M.dest.lng };
-    if (M.stop && !M.stopDone && haversineMi(from.lat, from.lng, +M.stop.lat, +M.stop.lng) <= METER_DEST_ARRIVED_MI) { M.stopDone = true; meterSave(); }
+    if (M.stop && !M.stopDone && haversineMi(from.lat, from.lng, +M.stop.lat, +M.stop.lng) <= METER_DEST_ARRIVED_MI) {
+      M.stopDone = true;
+      if (Array.isArray(M.stopsNext) && M.stopsNext.length) { var nx = M.stopsNext.shift(); M.stop = { label: String(nx.label || ""), sub: String(nx.sub || ""), lat: +nx.lat, lng: +nx.lng }; M.stopIdx = nx.i; M.stopDone = false; } /* v2.0m-ea: on to the next stop */
+      meterSave();
+    }
     key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : ""); /* v2.0m-dt: the key of the leg actually requested (the stop may just have been marked done) */
     var h0 = reroute ? navTrackHdg(meterOff, Date.now()) : null; if (h0 != null) from = { lat: from.lat, lng: from.lng, hdg: h0 }; /* r11 */
     var pts = [from]; if (M.stop && !M.stopDone) pts.push({ lat: +M.stop.lat, lng: +M.stop.lng }); pts.push(to); /* v72s: via the stop */
@@ -18644,7 +18668,7 @@
       state.meterDestTarget = "";
       state.meterDestList = []; state.meterDestQ = ""; state.meterDestEdit = false; state.meterDestNone = false; state.meterDestErr = "";
       meterDestSess = "";
-      if (M && M.status === "running") { M.stop = d; M.stopDone = false; meterRoute = null; meterSave(); if (M.dest) meterRouteFetch(true); if (M.schedId && d) schedSaveStop(M.schedId, [d.label, d.sub].filter(Boolean).join(", "), d.lat, d.lng); }
+      if (M && M.status === "running") { M.stop = d; M.stopDone = false; meterRoute = null; meterSave(); if (M.dest) meterRouteFetch(true); if (M.schedId && d) schedSaveStop(M.schedId, [d.label, d.sub].filter(Boolean).join(", "), d.lat, d.lng, M.stopIdx || 0); } /* v2.0m-ea: only the stop the meter is on */
       else if (!M) { state.meterStopPending = d; state.meterEst = null; }
       var ae0 = document.activeElement;
       if (ae0 && ae0.blur && ae0.id === "meter-dest-q") try { ae0.blur(); } catch (e) {}
