@@ -22312,6 +22312,13 @@
     else { cx = br.left - sr.left + sz.x / 2; cy = br.top - sr.top + sz.y / 2; }
     return { x: cx + rx, y: cy + ry };
   }
+  /* v2.0m-dr (reviewer 12/12: Heading up Full route at 12 mi on iPad stayed at zoom 12 and filled about a third of the clear
+     area, while North up picked 13): in Heading up the enlarged, turned map container makes Leaflet's setView scroll the map
+     stage (scrollTop ~245 px). The Full route fit then measured the overlay boxes 245 px too high, so the clear area came out
+     too small (bottom 471 instead of 654) and the zoom one level too wide. Put the stage scroll back to 0 BEFORE measuring. */
+  function navFullUnscroll(stage) {
+    try { for (var se = stage; se; se = se.parentNode) { if (se.scrollTop) se.scrollTop = 0; if (se.scrollLeft) se.scrollLeft = 0; } if (window.scrollY || window.scrollX) window.scrollTo(0, 0); } catch (e) {}
+  }
   function navFullRot() { return navOrient() === "heading" ? -Math.round(nav.heading || 0) : 0; }
   function navFullFitCalc(pts, rot, safe) {
     var sz = liveMap.getSize(), a = rot * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), i;
@@ -22355,6 +22362,7 @@
     if (force || nav.dpForce || !loaded) why = "tap";
     else if (nav.dpKey !== key) why = "route";
     else {
+      if (liveMap.getContainer().__navRot) navFullUnscroll(stage); /* v2.0m-dr */
       var rot0 = navFullRot(), safe0 = navFullSafe(stage), pts0 = navFullPts(here, stop), out = false, k;
       var gx = (safe0.r - safe0.l) * 0.04, gy = (safe0.b - safe0.t) * 0.04;
       for (k = 0; k < pts0.length; k++) { var sp = navFullScreen(pts0[k], rot0, stage); if (sp.x < safe0.l - gx || sp.x > safe0.r + gx || sp.y < safe0.t - gy || sp.y > safe0.b + gy) { out = true; break; } }
@@ -22362,6 +22370,7 @@
       else if (now - (nav.dpAt || 0) >= DP_REFIT_MS) why = "timer";
       else return true; /* nothing to do: leave the camera, the arrow keeps updating */
     }
+    if (liveMap.getContainer().__navRot) navFullUnscroll(stage); /* v2.0m-dr: measure the clear area with the stage un-scrolled */
     var rot = navFullRot(), safe = navFullSafe(stage), fit = navFullFitCalc(navFullPts(here, stop), rot, safe);
     nav.dpKey = key; nav.dpAt = now; nav.fitKey = key; nav.programmatic = true;
     try { liveMap.setView(fit.c, fit.z, { animate: false }); } catch (e) {}
