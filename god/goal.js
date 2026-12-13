@@ -281,7 +281,10 @@
     b.addEventListener("pointerdown", function (e) { e.preventDefault(); }); b.addEventListener("mousedown", function (e) { e.preventDefault(); });
     b.addEventListener("pointerup", function (e) { if (e.pointerType === "mouse" && e.button !== 0) return; b.__kpUp = Date.now(); lockSubmit(fm); });
   });
-    if (inp) { inp.setAttribute("enterkeyhint", "go"); if (!kpHold(inp)) setTimeout(function () { try { inp.focus(); } catch (e) {} }, 0); } }
+    if (inp) { inp.setAttribute("enterkeyhint", "go"); if (!kpHold(inp)) setTimeout(function () { try { inp.focus(); } catch (e) {} }, 0); }
+    if (inp && inp.id === "gl-pw" && inp.hasAttribute("readonly")) { /* goal-login-fix: Safari skips autofill on a readonly box; editable from the first touch or key press */
+      var unro = function () { inp.removeAttribute("readonly"); };
+      ["touchstart", "pointerdown", "mousedown", "keydown"].forEach(function (t) { inp.addEventListener(t, unro, true); }); } }
   function shell(inner, msg) { kpClose(); lockBusy = false; app.innerHTML = '<div class="lock card"><h1>Monthly Goal</h1>' + inner + '<p class="err" id="gl-err">' + (msg || "") + "</p></div>"; numPad(app); return document.getElementById("gl-err"); }
   function lockNow(msg) { dek = null; D = null; SY.pw = ""; clearTimeout(SY.t); if (!app) return; kvGet("vault").then(function (v) { if (!v) return GS || godTok() ? restoreScreen() : firstRun(); pinValid().then(function (p) { if (p) pinScreen(p, msg); else pwScreen(msg); }); }); }
   function firstRun(msg) {
@@ -306,7 +309,7 @@
     };
   }
   function pwScreen(msg) {
-    var err = shell('<form id="gl-f-unlock"><p class="fine">Password needed once a day (resets at 4 AM).</p><p><input type="password" id="gl-pw" autocomplete="current-password" placeholder="Ledger password" style="width:100%" autofocus></p><button class="btn" type="submit">Unlock</button></form>', msg);
+    var err = shell('<form id="gl-f-unlock"><p class="fine">Password needed once a day (resets at 4 AM).</p><p><input type="password" id="gl-pw" name="gl-ledger-unlock" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" readonly placeholder="Ledger password" style="width:100%" autofocus></p><button class="btn" type="submit">Unlock</button></form>', msg);
     lockWire(document.getElementById("gl-f-unlock"), document.getElementById("gl-pw"));
     document.getElementById("gl-f-unlock").onsubmit = function (e) { e.preventDefault(); if (lockBusy) return; var pwIn = val("gl-pw"); /* v2.0m-de: keep the password as it was when Unlock was pressed */
       if (!pwIn) { err.textContent = "Type your password."; return; } lockBusy = true; err.textContent = "Unlocking\u2026";
