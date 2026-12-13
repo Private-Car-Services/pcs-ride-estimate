@@ -11138,8 +11138,10 @@
     var t = schedNavTrip(); if (!t) return;
     var r = schedFind(t.id), here = meterHerePt();
     if (!r || !here) return;
+    if (!reroute && dsRetryHold(schedRetry, String(r.id))) return; /* v2.0m-ds */
     if (!force && schedNavRoute && schedNavRoute.id === r.id && Date.now() - schedNavAt < NAV_ROUTE_REFRESH_MS) return;
     if (schedNavBusy === r.id && !reroute) return; /* r8: a reroute doesn't wait on an older request */
+    if (schedNavBusy === r.id && !reroute && schedRetry.n > 0 && !schedRetry.timer) { schedRetry.timer = setTimeout(function () { schedRetry.timer = 0; try { schedNavFetch(true); } catch (e) {} }, 3000); return; } /* v2.0m-ds */
     schedNavBusy = r.id; schedNavAt = Date.now(); var seq = ++schedNavSeq;
     schedNavPickup(r).then(function (pk) {
       if (seq !== schedNavSeq) return null;
@@ -11149,7 +11151,14 @@
         if (seq !== schedNavSeq) return; /* r8: stale reply (a newer reroute is out) */
         var t2 = schedNavTrip(); if (!t2 || t2.id !== r.id) { schedNavBusy = ""; return; }
         schedNavBusy = "";
-        rt.id = r.id; rt.to = pk; schedNavRoute = rt;
+        rt.id = r.id; rt.to = pk;
+        if (rt.approx) { /* v2.0m-ds: failed or empty route answer */
+          dsRetryArm(schedRetry, String(r.id), function () { schedNavFetch(true); });
+          if (!(schedNavRoute && schedNavRoute.id === r.id)) schedNavRoute = rt; /* keep what is drawn for this leg; straight line only if no route ever loaded */
+        } else {
+          dsRetryClear(schedRetry);
+          schedNavRoute = rt;
+        }
         if (navTestOn()) navLimitFetch(r.id, here, pk); /* v75y test flag: speed limit (OSM maxspeed) */
         schedNavPaint();
         try { if (schedRedrawSafe()) render(); } catch (e) {}
@@ -18248,11 +18257,32 @@
     if (navOffStep(meterOff, meterRoute.line, meterHerePt(), navHeadingNow(), Number(state.gpsAt) || 0, now, navFixQ())) meterRouteFetch(true, true); /* r8: fast reroute */
   }
   window.__pcsMeterOffRoute = function () { return { dist: Math.round(meterOff.dist), fixes: meterOff.fixes, reroutes: meterOff.reroutes, lastReroute: meterOff.lastReroute }; }; /* test/debug hook */
+  /* v2.0m-ds (Matthew 12/12, live issue): when a route request fails (Worker and the OSRM fallback both fail, or the answer is
+     empty), meterOsrm returns a straight-line estimate (approx). Before, that estimate replaced a good road route, and the next
+     try waited for the normal 180 s refresh. Now: a failed request never replaces what is drawn for this leg (a road route keeps
+     its line, miles and arrival time; a straight line already drawn stays); a straight line is drawn only when no route has
+     loaded for this leg, and the next good road route replaces it. After a failure the route is asked again after 18 s, then
+     18, 27, 40, 60 s, and every 60 s after that while failures continue; a good road route goes back to the normal 180 s refresh.
+     While waiting for a retry, the regular refresh does not send requests; off-route reroutes are unchanged. */
+  var DS_RETRY_STEPS = [18000, 18000, 27000, 40000, 60000];
+  var meterRetry = { key: "", n: 0, until: 0, timer: 0 }, schedRetry = { key: "", n: 0, until: 0, timer: 0 };
+  function dsRetryHold(R, key) { return R.n > 0 && R.key === key && Date.now() < R.until; }
+  function dsRetryClear(R) { R.n = 0; R.key = ""; R.until = 0; if (R.timer) { clearTimeout(R.timer); R.timer = 0; } }
+  function dsRetryArm(R, key, again) {
+    if (R.key !== key) { dsRetryClear(R); R.key = key; }
+    R.n += 1;
+    var d = DS_RETRY_STEPS[Math.min(R.n, DS_RETRY_STEPS.length) - 1];
+    R.until = Date.now() + d + 5000; /* the regular refresh stays quiet until the retry has had time to run */
+    if (R.timer) clearTimeout(R.timer);
+    R.timer = setTimeout(function () { R.timer = 0; R.until = 0; try { again(); } catch (e) {} }, d);
+  }
   var meterRouteSeq = 0;
   function meterRouteFetch(force, reroute) {
     var M = state.meter;
     if (!M || M.status !== "running" || !M.dest || (meterRouteBusy && !reroute)) return; /* r8: a reroute doesn't wait on an older request */
+    if (meterRouteBusy && !reroute && meterRetry.n > 0 && !meterRetry.timer) { meterRetry.timer = setTimeout(function () { meterRetry.timer = 0; try { meterRouteFetch(true); } catch (e) {} }, 3000); return; } /* v2.0m-ds: a retry that finds an older request still out tries again shortly */
     var key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : "");
+    if (!reroute && dsRetryHold(meterRetry, key)) return; /* v2.0m-ds: after a failed route request, only the retry timer asks again */
     if (!force && meterRoute && meterRoute.key === key && Date.now() - meterRoute.at < METER_ROUTE_REFRESH_MS) return;
     var from = meterHerePt();
     if (!from) return;
@@ -18267,7 +18297,14 @@
       var cur = state.meter;
       if (!cur || cur.status !== "running" || !cur.dest || (meterDestKey(cur.dest) + (cur.stop && !cur.stopDone ? "|" + meterDestKey(cur.stop) : "")) !== key) return;
       rt.key = key; rt.at = Date.now(); rt.milesAt = Number(cur.miles) || 0;
-      meterRoute = rt;
+      if (rt.approx) { /* v2.0m-ds: failed or empty route answer */
+        dsRetryArm(meterRetry, key, function () { meterRouteFetch(true); });
+        if (meterRoute && meterRoute.key === key) { meterRefreshDom(); return; } /* keep the road route (or the straight line already drawn) for this leg */
+        meterRoute = rt; /* no road route ever loaded for this leg: straight line until a road route arrives */
+      } else {
+        dsRetryClear(meterRetry);
+        meterRoute = rt;
+      }
       meterRefreshDom();
       if (meterOnMap() && boardMapStillMounted()) syncDriverBoardMarkers();
     });
