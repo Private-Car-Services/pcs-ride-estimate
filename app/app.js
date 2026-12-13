@@ -18110,6 +18110,8 @@
   var meterRouteBusy = false;
   var meterDestTimer = 0, meterDestSeq = 0, meterDestSess = "";
   function meterDestKey(d) { return d ? (+d.lat).toFixed(5) + "," + (+d.lng).toFixed(5) : ""; }
+  /* v2.0m-dv-alt: does the loaded route R fit the leg being driven? Same key, or (stop just marked done) the road route drawn via that stop, which still runs to the destination */
+  function meterRouteFits(R, M, key) { return !!(R && M && (R.key === key || (!R.approx && M.stop && M.stopDone && R.key === key + "|" + meterDestKey(M.stop)))); }
   function meterHerePt() {
     var M = state.meter;
     if (M && M.lastPt && isCoord(M.lastPt.lat) && isCoord(M.lastPt.lng) && Date.now() - Number(M.gpsAt || 0) < 120000) return { lat: +M.lastPt.lat, lng: +M.lastPt.lng };
@@ -18188,7 +18190,7 @@
     var here = meterHerePt();
     if (here && haversineMi(here.lat, here.lng, M.dest.lat, M.dest.lng) <= METER_DEST_ARRIVED_MI) return { arrived: true, miles: 0, min: 0 };
     var R = meterRoute;
-    if (!R || R.key !== meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : "")) return { pending: true };
+    if (!meterRouteFits(R, M, meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : ""))) return { pending: true };
     var left = Math.max(0, R.miles - Math.max(0, (Number(M.miles) || 0) - R.milesAt));
     var min = R.miles > 0 ? R.minutes * left / R.miles : 0;
     return { miles: Math.round(left * 10) / 10, min: Math.max(left > 0.05 ? 1 : 0, Math.round(min)), approx: !!R.approx, at: Date.now() + min * 60000,
@@ -18439,6 +18441,7 @@
     meterRouteBusy = true; var seq = ++meterRouteSeq;
     var to = { lat: +M.dest.lat, lng: +M.dest.lng };
     if (M.stop && !M.stopDone && haversineMi(from.lat, from.lng, +M.stop.lat, +M.stop.lng) <= METER_DEST_ARRIVED_MI) { M.stopDone = true; meterSave(); }
+    key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : ""); /* v2.0m-dt: the key of the leg actually requested (the stop may just have been marked done) */
     var h0 = reroute ? navTrackHdg(meterOff, Date.now()) : null; if (h0 != null) from = { lat: from.lat, lng: from.lng, hdg: h0 }; /* r11 */
     var pts = [from]; if (M.stop && !M.stopDone) pts.push({ lat: +M.stop.lat, lng: +M.stop.lng }); pts.push(to); /* v72s: via the stop */
     meterOsrm(pts).then(function (rt) {
@@ -18449,7 +18452,7 @@
       rt.key = key; rt.at = Date.now(); rt.milesAt = Number(cur.miles) || 0;
       if (rt.approx) { /* v2.0m-ds: failed or empty route answer */
         dsRetryArm(meterRetry, key, function () { meterRouteFetch(true); });
-        if (meterRoute && meterRoute.key === key) { meterRefreshDom(); return; } /* keep the road route (or the straight line already drawn) for this leg */
+        if (meterRoute && (meterRoute.key === key || (!meterRoute.approx && cur.stop && cur.stopDone && meterRoute.key === key + "|" + meterDestKey(cur.stop)))) { meterRefreshDom(); return; } /* keep the road route (or the straight line already drawn) for this leg; v2.0m-dt: also the road route drawn via the stop that was just marked done */
         meterRoute = rt; /* no road route ever loaded for this leg: straight line until a road route arrives */
       } else {
         dsRetryClear(meterRetry);
@@ -18487,7 +18490,7 @@
     if (!meterOnMap() || !M.dest || !state.boardMarkers || !window.L) return;
     var key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : "");
     if (M.stop && !M.stopDone) state.boardMarkers.addLayer(window.L.marker([+M.stop.lat, +M.stop.lng], { icon: pinIcon("Stop", "pin-drop"), zIndexOffset: 390 }));
-    if (meterRoute && meterRoute.key === key && meterRoute.line && meterRoute.line.length > 1) {
+    if (meterRouteFits(meterRoute, M, key) && meterRoute.line && meterRoute.line.length > 1) {
       /* v72x (Matthew's Uber reference): bold light-gray road line on a dark casing, round ends (no traffic colors: OSRM has no traffic data) */
       var rr = meterRoutePane() || undefined;
       state.boardMarkers.addLayer(window.L.polyline(meterRoute.line, { color: "#0B3D91", weight: 11, opacity: 0.9, lineCap: "round", lineJoin: "round", className: "meter-route-casing", pane: "pcsRoute", renderer: rr, interactive: false }));
@@ -22594,7 +22597,7 @@
     if (ROLE === "driver") {
       if (meterOnMap() && M.dest) {
         var key = meterDestKey(M.dest) + (M.stop && !M.stopDone ? "|" + meterDestKey(M.stop) : "");
-        var roadOk = !!(meterRoute && meterRoute.key === key && meterRoute.line && meterRoute.line.length > 1);
+        var roadOk = !!(meterRouteFits(meterRoute, M, key) && meterRoute.line && meterRoute.line.length > 1);
         parts.push("m", key, M.stop && !M.stopDone ? "stop" : "", roadOk ? "road" + (meterRoute.approx ? "a" : "") : "straight");
         if (!roadOk) { var h = meterHerePt(); parts.push(h ? h.lat + "," + h.lng : "") ; } /* the dashed straight line starts at the car: follows every fix */
       }
