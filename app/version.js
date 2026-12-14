@@ -3,7 +3,7 @@
    ranks "v2.0b" below "v77.x", so they never offered the update. This decoy reads newer to them (banner + reload); the v2+
    compare ranks every v7x/v9x below v2.x, so current copies ignore it. Not code, never runs: var APP_VERSION = "v99.0" */
 (function () {
-  var APP_VERSION = "v2.0m-ef";
+  var APP_VERSION = "v2.0m-eg";
   window.PCS_APP_VERSION = APP_VERSION;
   /* "v72r" -> [72, "r"]; returns <0 if a is older than b. Unknown/missing counts as oldest. */
   /* v2.0a (Harry r2): a first number < 70 is the NEW v2+ line, newer than every v77.x.
@@ -127,4 +127,53 @@
   }
   patchLeaflet();
   if (!window.L) document.addEventListener("DOMContentLoaded", patchLeaflet);
+})();
+  /* v2.0m-eg (Matthew 12/14): every tap works the first time, and a clicked box shows where the cursor is.
+   TAP SHIELD: a screen redraw that lands while a finger is down removes the button under it, and iOS then drops the tap.
+   Timer / network redraws ask window.pcsTap.busy() and wait (<= 1.5 s) until the finger is up and the tap's click has run.
+   A redraw started by a touchstart / pointerdown handler itself, or by a click, is never delayed. */
+(function () {
+  if (typeof window === "undefined" || window.pcsTap) return;
+  var down = 0, downAt = 0, inStart = false, queue = [], tm = 0, MAX_HOLD = 1500;
+  function busy() {
+    if (inStart || !down) return false;
+    if (Date.now() - downAt > MAX_HOLD) { down = 0; return false; }
+    return true;
+  }
+  function flush() {
+    tm = 0;
+    if (!queue.length) return;
+    if (busy()) { tm = setTimeout(flush, 80); return; }
+    var q = queue; queue = [];
+    q.forEach(function (f) { try { f(); } catch (e) {} });
+  }
+  function arm() { if (!tm && queue.length) tm = setTimeout(flush, 80); }
+  window.pcsTap = {
+    busy: busy,
+    later: function (fn) { if (typeof fn === "function" && queue.indexOf(fn) < 0) queue.push(fn); arm(); },
+    drop: function (fn) { var i = queue.indexOf(fn); if (i >= 0) queue.splice(i, 1); }
+  };
+  function start(e) { down = (e && e.touches && e.touches.length) || 1; downAt = Date.now(); inStart = true; }
+  function started() { inStart = false; }
+  function end(e) { down = (e && e.touches && e.touches.length) || 0; if (!down) { if (tm) { clearTimeout(tm); tm = 0; } arm(); } } /* finger up: wait a fresh 80 ms so the tap's own click runs first */
+  try {
+    window.addEventListener("touchstart", start, { capture: true, passive: true });
+    window.addEventListener("touchstart", started, { capture: false, passive: true });
+    window.addEventListener("touchend", end, { capture: true, passive: true });
+    window.addEventListener("touchcancel", end, { capture: true, passive: true });
+  } catch (e) {}
+  /* iOS: first tap swallowed by double-tap-zoom / 300 ms wait, and clicks on plain div/span rows with no cursor:pointer.
+     Fields: a bold green ring + a caret in the text colour, so a clicked box is obvious before typing. */
+  function css() {
+    if (typeof document === "undefined" || !document.head || document.getElementById("pcs-eg-tap-css")) return;
+    var st = document.createElement("style"); st.id = "pcs-eg-tap-css";
+    var F = "input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=color]):not([type=hidden]):not([type=image])";
+    st.textContent = "html,body{touch-action:manipulation}" +
+      "a,button,input,select,textarea,summary,label,[role=button],[onclick],.btn{touch-action:manipulation;-webkit-tap-highlight-color:rgba(34,197,94,.28)}" +
+      "@media (hover:none){body{cursor:pointer}}" + F + ",textarea,[contenteditable]:not([contenteditable=false]){cursor:text}" +
+      F + ",textarea,[contenteditable]:not([contenteditable=false]){caret-color:currentColor!important}" +
+      F + ":focus,textarea:focus,select:focus,[contenteditable]:not([contenteditable=false]):focus{outline:3px solid #16a34a!important;outline-offset:1px!important;box-shadow:0 0 0 6px rgba(34,197,94,.38)!important;border-color:#16a34a!important}";
+    document.head.appendChild(st);
+  }
+  if (typeof document !== "undefined") { if (document.head) css(); else document.addEventListener("DOMContentLoaded", css); }
 })();

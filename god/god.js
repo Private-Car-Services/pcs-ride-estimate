@@ -4462,7 +4462,7 @@
       try { rovAutoApply(); } catch (e) {} /* v76j */
       state.loading = false;
       state.lastRefreshAt = Date.now();
-      renderBoardLists();
+      renderBoardListsPoll(); /* v2.0m-eg */
       syncMap();
       var pill = document.getElementById("refresh-pill");
       if (pill) pill.textContent = statusPillText();
@@ -5311,7 +5311,9 @@
     /* v2.0m-bs (Matthew 11/13): the 5-second repaint wiped an open "Correct mileage" box (closed it and put the driver's
        number back) about a second after typing. While any correct-mileage box is open, leave the panel alone. */
     if (box.querySelector(".odo-fix-form:not([hidden])")) return;
+    if (window.pcsTap && window.pcsTap.busy()) { window.pcsTap.later(hosPaint); return; } /* v2.0m-eg: never redraw under a finger */
     var a = document.activeElement;
+    if (a && box.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && !/^hos-/.test(a.id || "")) return; /* v2.0m-eg: a focused box (override reason etc.) is never wiped by the 5 s repaint */
     if (a && /^hos-/.test(a.id || "")) { var al = document.getElementById("hos-alerts-wrap"); if (al) al.innerHTML = hosAlertsHtml(); return; } /* don't wipe typing */
     box.innerHTML = '<div id="hos-alerts-wrap">' + hosAlertsHtml() + "</div>" + '<div id="hos-ovr-wrap">' + hosOvrFormHtml() + "</div>" + hosPanelHtml();
   }
@@ -6269,7 +6271,18 @@
   }
   window.__pcsGodDisc = { sync: function () { discReqSync(); } };
 
+  function renderBoardListsPoll() { /* v2.0m-eg: the 5 s poll never rewrites a list while a box in it is focused (the redraw wiped the box and its cursor); it catches up when the box loses focus */
+    var dl = document.getElementById("drivers-list"), rl = document.getElementById("rides-list");
+    if (godFocusIn(dl) || godFocusIn(rl)) { state.listsDirty = true; return; }
+    state.listsDirty = false;
+    renderBoardLists();
+  }
+  if (typeof document !== "undefined") document.addEventListener("focusout", function (e) {
+    if (!state.listsDirty || !e.target || !e.target.closest || !e.target.closest("#drivers-list,#rides-list")) return;
+    setTimeout(function () { if (state.listsDirty) renderBoardListsPoll(); }, 400);
+  });
   function renderBoardLists() {
+    if (window.pcsTap) { if (window.pcsTap.busy()) { window.pcsTap.later(renderBoardLists); return; } window.pcsTap.drop(renderBoardLists); } /* v2.0m-eg: never redraw under a finger */
     var d = document.getElementById("drivers-list");
     var r = document.getElementById("rides-list");
     var b = document.getElementById("day-board");

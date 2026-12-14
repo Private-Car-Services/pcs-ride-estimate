@@ -20076,6 +20076,7 @@
   }
 
   function render() {
+    if (window.pcsTap) { if (window.pcsTap.busy()) { window.pcsTap.later(render); return; } window.pcsTap.drop(render); } /* v2.0m-eg: a redraw never lands while a finger is down (iOS drops that tap) */
     setTimeout(function () { try { homeMapFit(); } catch (e) {} }, 0); /* v72t */
     setTimeout(function () { try { meterChipSync(); } catch (e) {} }, 0); /* v77.8a one ETA + SOS below it */
     try { ensureHomeStyle(); } catch (e) {}
