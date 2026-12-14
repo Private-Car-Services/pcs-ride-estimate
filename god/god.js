@@ -10627,10 +10627,13 @@
      (rides/DRVRHSLG/{id}/overrides/{at} kind "forced logout"); the driver app sees rides/DRVRHSLG/{id}/forceLogout on its next sync. */
   document.addEventListener("click", function (e) {
     var b = e.target && e.target.closest ? e.target.closest("[data-force-logout]") : null; if (!b || b.disabled) return;
-    var id = b.getAttribute("data-force-logout"), reason = (window.prompt("Log out " + gqName(id) + "? Reason (logged in the Driver\u2019s Log):") || "").trim();
-    if (reason.length < 3) return;
+    var id = b.getAttribute("data-force-logout"), rawReason = window.prompt("Log out " + gqName(id) + "? Reason (logged in the Driver\u2019s Log):", "Force log out"); /* v2.0m-ec: OK with no text no longer does nothing */
+    if (rawReason === null) return;
+    var reason = String(rawReason).trim(); if (reason.length < 3) reason = "Force log out";
     var at = Date.now(), rec = { at: at, by: godWho(), reason: reason.slice(0, 200) }, ub = baseUrl() + "/rides/DRVRHSLG/" + encodeURIComponent(id);
-    var send = function (u, m, body) { return fetch(u, { method: m, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); };
+    var send = function (u, m, body) { var o = { method: m, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }; /* v2.0m-ec: a refused write is no longer shown as saved; the direct write is retried through the God write path */
+      var viaGod = function () { return godFetch(u, o).then(function (r2) { if (!r2 || !r2.ok) throw new Error("refused"); return r2; }); };
+      return fetch(u, o).then(function (res) { return res && res.ok ? res : viaGod(); }, viaGod); };
     b.disabled = true;
     send(ub + "/forceLogout.json", "PUT", rec)
       .then(function () { return send(ub + "/overrides/" + at + ".json", "PUT", Object.assign({ kind: "forced logout", grantedAt: at }, rec)); })

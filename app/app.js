@@ -4384,6 +4384,7 @@
     try { stopOpenRideAlert(); } catch (e) {}
     try { var openRow = todayMilesRow(); if (openRow && Number(openRow.shiftStartAt) > 0) { closeOnlineSegment(openRow, Date.now()); openRow.lastUpdate = Date.now(); openRow.forcedLogout = { at: fl.at, by: fl.by || "God mode", reason: fl.reason || "" }; persistMilesRow(openRow); } } catch (e) {}
     try { releaseWakeLock(); } catch (e) {}
+    state.presenceHoldUntil = Date.now() + 20000; /* v2.0m-ec */
     try { clearDriverPresence(); } catch (e) {}
     try { var o = document.getElementById("dl-overlay"); if (o) o.remove(); } catch (e) {}
     state.milesEndPrompt = false; state.milesTrackLat = null; state.milesTrackLng = null; state.milesTrackAt = 0;
@@ -14230,6 +14231,8 @@
   function publishDriverPresence() {
     if (!syncOn() || ROLE !== "driver" || !signedIn()) return Promise.resolve();
     if (state.milesEndPrompt) return Promise.resolve();
+    if (Date.now() < (Number(state.presenceHoldUntil) || 0)) return Promise.resolve(); /* v2.0m-ec (Matthew 12/13): no presence write right after a logout */
+    if (state.logoutAfterPost && document.getElementById("dl-overlay")) return Promise.resolve(); /* v2.0m-ec: Log out -> post-trip inspection on screen: the 20 s heartbeat must not re-create the "Offline (logged in)" row that Log out just removed */
     if (qOffline()) { /* v73: God mode sees "Offline (logged in)"; online:false keeps him out of dispatch, rider lists and the queue */
       var acc0 = readDriverAccount() || {};
       return authFetch(driversUrl(driverPresenceId()), { method: "PUT", headers: { "Content-Type": "application/json" },
@@ -20397,6 +20400,7 @@
           persistMilesRow(openRow);
         }
         releaseWakeLock();
+        state.presenceHoldUntil = Date.now() + 20000; /* v2.0m-ec: a heartbeat in flight or due can't put the row back */
         clearDriverPresence();
         state.milesEndPrompt = false;
         state.milesTrackLat = null;
