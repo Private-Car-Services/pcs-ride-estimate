@@ -748,7 +748,7 @@
   function arrGet(k) {
     S.arr = S.arr || {};
     if (S.arr[k]) return S.arr[k];
-    var st = soonStore(); try { var v = st && st.getItem(ARR_KEY + k); if (v === "seen" || v === "ok") { S.arr[k] = v; return v; } } catch (e) {}
+    var st = soonStore(); try { var v = st && st.getItem(ARR_KEY + k); if (v === "seen" || v === "ok" || v === "past") { S.arr[k] = v; return v; } } catch (e) {}
     return "";
   }
   function arrSet(k, v) { S.arr = S.arr || {}; S.arr[k] = v; var st = soonStore(); try { if (st) st.setItem(ARR_KEY + k, v); } catch (e) {} }
@@ -756,8 +756,13 @@
     if (!d || typeof d !== "object") return;
     var st = String(d.status || ""), k = arrKey(d), v = arrGet(k);
     if (v === "ok") return;
-    if (st === "arrived") { if (v !== "seen") arrSet(k, "seen"); arrivedShow(k); return; }
-    if (v === "seen" && /^(picked_up|completed)$/.test(st)) arrivedShow(k); /* ride moved on before OK: stays until OK */
+    if (st === "arrived") {
+      if (v === "past") return; /* v2.0m-ec: already moved past arrival on this trip: never again */
+      if (v !== "seen") arrSet(k, "seen"); arrivedShow(k); return;
+    }
+    if (v === "seen" && /^(picked_up|on_way|completed|cancelled|canceled|stopped|ended)$/.test(st)) { /* v2.0m-ec (Matthew 12/13): ride moved past arrival: the pop-up closes by itself and stays closed for this trip */
+      arrSet(k, "past"); arrivedHide(k);
+    }
   }
   function arrivedShow(k) {
     if ($("fl-arrived")) return;
@@ -777,6 +782,10 @@
     document.body.appendChild(el);
     try { if (window.navigator && typeof window.navigator.vibrate === "function") window.navigator.vibrate(ARR_VIBE); } catch (e) {}
     try { var b = $("fl-arrived-ok"); if (b && b.focus) b.focus({ preventScroll: true }); } catch (e2) {}
+  }
+  function arrivedHide(k) { /* v2.0m-ec: close this trip's arrived pop-up if it is up */
+    var el = $("fl-arrived");
+    if (el && (el.getAttribute("data-key") || k) === k && el.parentNode) el.parentNode.removeChild(el);
   }
   /* ---------- about-to-arrive pop-up (Matthew 12/12) ----------
      Pop-up 1: while the driver is on the way to the pickup and the tracker's ETA to the pickup is 2 min or less
