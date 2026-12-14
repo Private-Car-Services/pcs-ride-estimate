@@ -10315,6 +10315,16 @@
     return '<span class="pcs-prepaid-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
       rows.map(function (x) { return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(money(x[1])) + "</span></span>"; }).join("") + "</span>";
   }
+  /* v2.0m-ee (Matthew 12/14): a ride paid on Square (P.squareInvoicePaid) draws the same green Paid block as a prepaid ride (v2.0m-ch, prepaidBadgeHtml(..., true)).
+     Source = the ride's own prepaid fields (prepaidAmountCents, prepaidTaxCents) and its sqInvoice (tipCents / paidTotalCents), read by prepaidOf / prepaidTotals as before.
+     Only when those give no total does it use the Square amounts the close-out saved in P. Drawing only: the close-out, pay week and payments are untouched. */
+  function squarePaidPrepaid(P, ride) {
+    var pp = prepaidOf(ride ? Object.assign({}, ride, { prepaid: true }) : null) || { invoiceNo: "", amountCents: null, taxCents: null, squarePaid: true, sq: null };
+    pp.squarePaid = true; pp.invoiceNo = pp.invoiceNo || String((P && P.invoiceNo) || "");
+    var pt = sqCents(P && P.amountCents);
+    if (prepaidTotals(pp).total == null && pt > 0) { pp.amountCents = pt; pp.taxCents = 0; pp.sq = { subtotalCents: pt, taxCents: 0, tipCents: sqCents(P.tipCents), totalCents: pt, paidTotalCents: sqCents(P.paidTotalCents), split: false }; }
+    return pp;
+  }
   if (typeof window !== "undefined") window.__pcsPaidTotals = squarePaidTotalsHtml; /* v2.0m-eb test hook */
   /* v77.26 (Matthew 10/22): an invoice ride is PAID only when Square shows the payment; otherwise "waiting on Square" */
   function prepaidBadgeText(pp) { return (pp && pp.squarePaid ? "Paid: Square verified, invoice" : "Invoice sent, waiting on Square \u00b7 invoice") + (pp && pp.invoiceNo ? " #" + pp.invoiceNo : ""); }
@@ -18134,16 +18144,15 @@
         '<button class="btn" type="button" id="meter-note-save">Save note</button><p class="fine" id="meter-note-msg" role="status">' + esc(state.meterNoteMsg || "") + "</p>" +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
         "</section>");
-      if (P.squareInvoicePaid) return ( /* v2.0m-dy: paid on Square before End ride. No $ on an invoiced ride (v2.0l r3) */
+      if (P.squareInvoicePaid) { var sqPpM = squarePaidPrepaid(P, (function () { try { return M.schedId ? schedFind(M.schedId) : null; } catch (e) { return null; } })()); return ( /* v2.0m-dy: paid on Square before End ride. v2.0m-ee: drawn exactly as the dx prepaid Paid screen */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
-        '<p class="meter-paid" id="meter-paid-amount">Paid: Square verified</p>' +
-        '<p class="meter-sub" id="meter-paid-inv">Invoice #' + esc(rideInvoiceDisplayNo(P.invoiceNo)) + "</p>" +
-        squarePaidTotalsHtml(P, (function () { try { return M.schedId ? schedFind(M.schedId) : null; } catch (e) { return null; } })()) + /* v2.0m-dz (Matthew 12/13): his 12/7 v2.0m-ch lines back on this screen */
-        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' +
-        (P.receiptUrl ? '<p class="fine"><a id="meter-paid-receipt" href="' + esc(P.receiptUrl) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "") +
+        rideBillLabelHtml("prepaid", "meter-bill-label", sqPpM && sqPpM.invoiceNo) + prepaidBadgeHtml(sqPpM, "meter-paid-prepaid", true) +
+        '<p class="meter-paid" id="meter-paid-amount">' + (P.status === "invoice_pending" ? "Invoice sent, waiting on Square" : "Paid: Square verified") + "</p>" +
+        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' + /* v2.0l r3: no $ on a prepaid ride */
+        '<p class="fine">Miles and time were kept for the record. A tip from the rider is welcome and stays yours.</p>' +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
-        "</section>");
+        "</section>"); }
       if (P.prepaid) return ( /* v75v */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
