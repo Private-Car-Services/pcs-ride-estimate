@@ -315,6 +315,7 @@
       var keys = Object.keys(rec.items || {}), prevG = "", WASH_CSS = { remind: "background:#e8f8ec;color:#0b3d23;border:2px solid #2e9d4f", info: "background:#fff4e0;color:#5c3a00;border:2px solid #d9a441", block: "background:#fde8e8;color:#8b1414;border:2px solid #b91c1c" };
       return head + '<div class="dl-dvir-done" style="background:#fff;padding:12px;font-size:14px;color:#222"><p><b>' + (kind === "pre" ? "Pre-trip" : "Post-trip") + " inspection</b> \u00b7 " + esc(clock(rec.at)) + " \u00b7 Odometer " + esc(rec.odometer) + "</p>" +
         (rec.late && rec.stoppedAt ? '<p class="dl-dvir-late" style="margin:4px 0;color:#8a4b00;font-weight:700">Late post-trip \u00b7 stopped driving at ' + esc(clock(rec.stoppedAt)) + "</p>" : "") + /* v2.0m-t */
+        (meta.dvirPending && meta.dvirPending(day.day, kind) ? '<p class="dl-dvir-pending" style="margin:4px 0;color:#8a4b00;font-weight:700">Saved on this phone. Not on the server yet · the app keeps sending it.</p>' : "") + /* v2.0m-ed */
         (rec.startedAt ? '<p class="dl-dvir-dur" style="margin:4px 0;color:#555">Started ' + esc(clock(rec.startedAt)) + " \u00b7 finished " + esc(clock(rec.finishedAt)) + " \u00b7 took " + fmtDur(rec.durationSec) + "</p>" : "") +
         (rec.wash ? '<p class="dl-dvir-wash dl-dvir-wash-' + rec.wash.level + '" style="' + WASH_CSS[rec.wash.level] + ';border-radius:8px;padding:6px 10px;font-weight:700">' + esc(rec.wash.text) + "</p>" : "") +
         ((rec.blocks || []).length ? '<p class="dl-dvir-blocks" style="color:#b91c1c;font-weight:700">' + (kind === "post" ? "For God mode before the next shift" + (rec.cleared ? " (cleared by " + esc(rec.cleared.by || "") + ")" : "") : "Blocked from Available until God mode " + (rec.cleared ? "cleared it (" + esc(rec.cleared.by || "") + ")" : "clears it")) + ": " + rec.blocks.map(function (b) { return esc(b.label) + (b.why === "photo" ? " (photo approval)" : b.why !== "defect" ? " (" + esc(b.why) + ")" : ""); }).join(", ") + "</p>" : "") +
@@ -841,8 +842,9 @@
         readDvir(f, meta).then(function (r) { r.motion = mo.seen ? "verified" : "unverified"; if (f.__startedAt) { r.startedAt = f.__startedAt; r.finishedAt = Date.now(); r.durationSec = Math.round((r.finishedAt - r.startedAt) / 1000); } if (mo.seen) r.maxMph = Math.round(mo.max); if (r.error) { err.textContent = r.error; t.disabled = false; return; }
           var ft = r.items && r.items.fulltank; /* v74b (Matthew): tank not full at post-trip -> reminder pop-up, OK acknowledged + logged */
           if (ft && ft.noteFlag && ft.fuel) { if (!f.__fuelAck) { t.disabled = false; fuelPopup(function () { f.__fuelAck = Date.now(); t.click(); }); return; } ft.fuelAckAt = f.__fuelAck; ft.fuelMsg = FUEL_MSG; }
-          var kind = f.getAttribute("data-kind"); meta.onDvir(day.day, kind, Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} }));
-          open(days, meta, "day:" + day.day + ":insp" + (kind === "post" ? "-post" : "")); });
+          var kind = f.getAttribute("data-kind"); var sv = meta.onDvir(day.day, kind, Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} }));
+          var shown = function () { open(days, meta, "day:" + day.day + ":insp" + (kind === "post" ? "-post" : "")); };
+          if (sv && typeof sv.then === "function") { err.textContent = "Saving to the server…"; t.textContent = "Saving…"; sv.then(shown, shown); } else shown(); }); /* v2.0m-ed: shown as saved only after the server has it (or the phone copy + retry notice) */
         return;
       }
       if (id === "dl-close") close();

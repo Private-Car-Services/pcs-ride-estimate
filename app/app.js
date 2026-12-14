@@ -3877,7 +3877,7 @@
         if (r && k === "pre" && d === dlToday()) { var ps = null; try { ps = preTripState(now); } catch (e) {} if (r.carriedOver || !(ps && ps.ok && (Number(ps.rec.at) === Number(r.at) || Number(ps.rec.at) === Number((r.godOrig || {}).at)))) return null; } /* v2.0m-bq: display only; the pre-trip gate is unchanged */ /* v76d-pretrip: a pre-trip that no longer counts never shows as done */
         return r; },
       vehDates: function () { var pl = normalizePlate(acc.carPlate || "") || "car"; try { return (JSON.parse(localStorage.getItem("pcs-dvir-veh") || "{}") || {})[pl] || ((hist.veh || {})[pl]) || {}; } catch (e) { return {}; } },
-      onDvir: function (d, k, rec) { /* registration / insurance / car-wash dates remembered per vehicle (plate): local + rides/DVIRVEH/{plate} */
+      onDvir: function (d, k, rec) { var jobs = []; /* v2.0m-ed: writes are queued here, then sent + confirmed (dvirOutRun) */ /* registration / insurance / car-wash dates remembered per vehicle (plate): local + rides/DVIRVEH/{plate} */
         rec.plate = normalizePlate(rec.plate || dlPlate() || acc.carPlate || ""); /* v2.0i (Harry r4 #2): plate picked on the form wins (rental); confirmed vehicle otherwise */
         if (k === "pre" && rec.plate && !samePlate(rec.plate, dlPlate())) vehPickSet(rec.plate, "form"); /* v2.0i: the plate inspected becomes this login's vehicle */
         try { var pl = rec.plate || "car", vm = JSON.parse(localStorage.getItem("pcs-dvir-veh") || "{}") || {}; vm[pl] = Object.assign({}, vm[pl] || {}, rec.vehDates || {}, { updatedAt: Date.now(), driver: driverPresenceId(), vehicle: [acc.carYear, acc.carMake, acc.carModel].filter(Boolean).join(" ") }); localStorage.setItem("pcs-dvir-veh", JSON.stringify(vm));
@@ -3885,16 +3885,17 @@
         if (k === "post" && rec.vehDates && rec.vehDates.carwash) { var lw = { date: rec.vehDates.carwash, at: Number(rec.at) || Date.now(), plate: rec.plate }; /* v77.9: last car wash per driver (God mode shows it) */
           try { localStorage.setItem("pcs-last-wash", JSON.stringify(lw)); } catch (e) {}
           if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/lastWash.json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lw) }).catch(function () {}); }
-        try { if (k === "post") rec.shiftStart = currentShiftSince() || null; else if (k === "pre") { var cs = !state.milesNeedStart && (todayMilesRow() || readShift()) ? Number(currentShiftInfo().shiftStartedAt) || 0 : 0; rec.shiftStart = cs && preTripDoneToday() ? cs : Number(rec.at); } } catch (e) {} /* v76h: every inspection names its shift */
+        try { if (k === "post") rec.shiftStart = (rec.late && Number(rec.stoppedAt) > 0 ? dvirShiftClosedBy(rec.stoppedAt, rec.plate) : 0) || currentShiftSince() || null; else if (k === "pre") { var cs = !state.milesNeedStart && (todayMilesRow() || readShift()) ? Number(currentShiftInfo().shiftStartedAt) || 0 : 0; rec.shiftStart = cs && preTripDoneToday() ? cs : Number(rec.at); } } catch (e) {} /* v76h: every inspection names its shift */
         if (k === "pre" && Number(rec.odometer) > 0) { try { localStorage.setItem("pcs-dvir-odo", JSON.stringify({ odo: Number(rec.odometer), at: Date.now(), plate: rec.plate, driver: driverPresenceId() })); } catch (e) {} } /* v75: reused as the opening odometer */
         var all = dlRec("dvir"); all[d] = all[d] || {};
         var was = all[d][k] || ((hist.dvir || {})[d] || {})[k]; /* v76d-pretrip: keep the earlier same-day inspection (e.g. the 1:52 AM post-trip and tonight's) */
         if (was && Number(was.at) > 0 && Number(was.at) !== Number(rec.at)) { var ek = k + "-" + Number(was.at); all[d].earlier = Object.assign({}, all[d].earlier || {}); all[d].earlier[ek] = was;
-          if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/earlier/" + ek + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(was) }).catch(function () {}); }
+          dvirMem[d + "|" + k + "|" + Number(was.at)] = was; if (syncOn()) jobs.push({ t: "earlier", d: d, k: k, at: Number(was.at), u: databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/earlier/" + ek + ".json" }); } /* v2.0m-ed: queued + confirmed, not fire-and-forget */
         all[d][k] = rec; try { localStorage.setItem(dlKey("dvir"), JSON.stringify(all)); } catch (e) {}
         if ((k === "pre" || k === "post") && Number(rec.shiftStart) > 0) { var ix = { day: d, at: Number(rec.at), slot: k, odometer: Number(rec.odometer) || null }; try { var sm = JSON.parse(localStorage.getItem(dlKey("dvirShift")) || "{}") || {}; sm[String(rec.shiftStart)] = Object.assign({}, sm[String(rec.shiftStart)] || {}); sm[String(rec.shiftStart)][k] = ix; localStorage.setItem(dlKey("dvirShift"), JSON.stringify(sm)); } catch (e) {}
-          if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvirShift/" + Number(rec.shiftStart) + "/" + k + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ix) }).catch(function () {}); } /* v76h: index by shift (pre + post per shift); the day slots stay for God mode / history */
-        if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/" + k + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rec) }).catch(function () {});
+          if (syncOn()) jobs.push({ t: "idx", d: d, k: k, at: Number(rec.at), u: databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvirShift/" + Number(rec.shiftStart) + "/" + k + ".json", body: JSON.stringify(ix) }); } /* v76h: index by shift (pre + post per shift); the day slots stay for God mode / history */
+        dvirMem[d + "|" + k + "|" + Number(rec.at)] = rec; if (syncOn()) jobs.push({ t: "rec", d: d, k: k, at: Number(rec.at), u: databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/" + k + ".json" });
+        var after = function (conf) { /* v2.0m-ed (Matthew 12/14): everything below used to run the instant the write was fired; it now runs once the server has the inspection (or, if it cannot be reached, after the retry window: the phone copy counts and the app keeps resending) */
         try { render(); } catch (e) {}
         if (k === "pre" && state.availAfterPre) { state.availAfterPre = false; setTimeout(function () { /* v74b: pre-trip done -> odometer -> Available */
           if (dvirBlock() || vehAvailBlocks().length) { qd.brkMsg = availBlockMsg(dvirBlock() || { blocks: vehAvailBlocks() }); render(); return; }
@@ -3905,7 +3906,9 @@
           if (syncOn()) { var rz = { resolvedAt: Date.now(), resolvedBy: "late post-trip", stoppedAt: rec.stoppedAt || null, stopTime: rec.stopTime || null }; authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/missedPost/" + d + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rz) }).catch(function () {});
             authFetch(databaseURL() + "/rides/DVRMSSNG/" + encodeURIComponent(driverPresenceId() + "_" + d) + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rz) }).catch(function () {}); }
           setTimeout(function () { var o = document.getElementById("dl-overlay"); if (o) o.remove(); availFlow(); }, 300); }
-        if (k === "post" && state.logoutAfterPost) { state.logoutAfterPost = false; setTimeout(function () { driverLogoutStart(rec); }, 300); } },
+        if (k === "post" && state.logoutAfterPost) { state.logoutAfterPost = false; setTimeout(function () { driverLogoutStart(rec); }, 300); } };
+        return dvirOutRun(jobs).then(function (c) { after(c); return c; }); },
+      dvirPending: function (d, k) { return dvirOutPending(d, k); }, /* v2.0m-ed: saved on this phone, not on the server yet */
       duty: hosDutySegs(now), drive: hosAllDrive(now), breaks: hosBreaks(now), offline: hosOffline(now), rows: rows,
       overrides: (hist.ovr || []).concat(hosOvr && hosOvr.override ? [hosOvr.override] : []).concat(hosRestarts(now)),
       driver: acc.name || state.driverName || "", vehicle: dlPlate() && !samePlate(dlPlate(), acc.carPlate) ? { year: "", make: "", model: "", plate: dlPlate(), vin: "" } /* v2.0i: confirmed rental / other car */ : { year: acc.carYear || "", make: acc.carMake || "", model: acc.carModel || "", plate: normalizePlate(acc.carPlate || ""), vin: acc.carVin || acc.vin || "" } };
@@ -3916,6 +3919,71 @@
   function dlPut(k, d, rec) {
     var m = dlRec(k); m[d] = rec; try { localStorage.setItem(dlKey(k), JSON.stringify(m)); } catch (e) {}
     if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/" + k + "/" + d + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rec) }).catch(function () {});
+  }
+  /* v2.0m-ed (Matthew 12/14, two pre-trips never reached the server): every inspection write is queued, SENT, and only counted once the server answers OK.
+     Before, the write was fire-and-forget: a refused write (HTTP 401/403/5xx) still counted as sent, a dropped connection was swallowed, nothing retried,
+     and the screen showed the inspection as done at once. Now: queue (kept on the phone) -> send -> check the answer -> retry (3 tries in the first ~12 s,
+     then every 15 s, on reconnect, on app open and at every login check) until it lands. The phone copy keeps counting for the gate meanwhile. */
+  var dvirMem = {}, dvirOutBusy = null, dvirOutTimer = null, DVIR_OUT_MAX_AGE = 3 * 86400000;
+  function dvirOutKey() { return dlKey("dvirOut"); }
+  function dvirOutRead() { try { var a = JSON.parse(localStorage.getItem(dvirOutKey()) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function dvirOutWrite(a) { try { if (a.length) localStorage.setItem(dvirOutKey(), JSON.stringify(a)); else localStorage.removeItem(dvirOutKey()); } catch (e) {} }
+  function dvirOutPending(d, k) { return dvirOutRead().some(function (j) { return j.t === "rec" && j.d === d && j.k === k; }); }
+  function dvirJobBody(j) { /* the inspection itself is read from the phone copy at send time (not copied into the queue: it carries the signature) */
+    if (j.body != null) return j.body;
+    var o = dlRec("dvir")[j.d] || {}, r = dvirMem[j.d + "|" + j.k + "|" + j.at] || null;
+    if (!r && o[j.k] && Number(o[j.k].at) === Number(j.at)) r = o[j.k];
+    if (!r && o.earlier) r = o.earlier[j.k + "-" + j.at] || null;
+    return r ? JSON.stringify(r) : null;
+  }
+  function dvirSendJob(j) { /* resolves true only when the server answered OK (or there is nothing left to send) */
+    try {
+      var o = dlRec("dvir")[j.d] || {};
+      if (j.t === "rec" && o[j.k] && Number(o[j.k].at) > Number(j.at)) return Promise.resolve(true); /* a newer inspection took the slot: this one went to earlier/, never overwrite the newer */
+      var body = dvirJobBody(j); if (body == null) return Promise.resolve(true);
+      var ctl = typeof AbortController !== "undefined" ? new AbortController() : null, to = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) {} }, 15000);
+      var opts = { method: "PUT", headers: { "Content-Type": "application/json" }, body: body }; if (ctl) opts.signal = ctl.signal;
+      return authFetch(j.u, opts).then(function (r) { clearTimeout(to); return !!(r && r.ok); }, function () { clearTimeout(to); return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function dvirOutSchedule() { if (dvirOutTimer || !dvirOutRead().length) return; dvirOutTimer = setTimeout(function () { dvirOutTimer = null; dvirOutFlush(); }, 15000); }
+  function dvirOutFlush() {
+    if (dvirOutBusy) return dvirOutBusy;
+    var q = dvirOutRead().filter(function (j) { return Date.now() - (Number(j.t0) || Date.now()) < DVIR_OUT_MAX_AGE; });
+    if (!q.length || !syncOn()) { if (!q.length) dvirOutWrite([]); return Promise.resolve(0); }
+    dvirOutBusy = q.reduce(function (chain, j) { return chain.then(function () { return dvirSendJob(j).then(function (ok) {
+      var cur = dvirOutRead(); if (ok) cur = cur.filter(function (x) { return x.id !== j.id; }); else cur.forEach(function (x) { if (x.id === j.id) x.tries = (Number(x.tries) || 0) + 1; }); dvirOutWrite(cur); }); }); }, Promise.resolve())
+      .then(function () { dvirOutBusy = null; var n = dvirOutRead().length; if (n) dvirOutSchedule(); return n; }, function () { dvirOutBusy = null; dvirOutSchedule(); return -1; });
+    return dvirOutBusy;
+  }
+  function dvirOutRun(jobs) { /* queue the jobs, then wait (max ~12 s, 3 tries) for the server to confirm; resolves { ok } and never rejects */
+    if (!jobs || !jobs.length) return Promise.resolve({ ok: true, none: true });
+    var q = dvirOutRead(), ids = [];
+    jobs.forEach(function (j, i) { j.id = Date.now() + "-" + Math.round(Math.random() * 1e9) + "-" + i; j.t0 = Date.now(); j.tries = 0; ids.push(j.id); q.push(j); }); dvirOutWrite(q);
+    return new Promise(function (resolve) {
+      var done = false, fin = function (ok) { if (done) return; done = true; resolve({ ok: ok, pending: !ok }); if (!ok) dvirOutSchedule(); };
+      setTimeout(function () { fin(false); }, 12000);
+      var attempt = function (n) { dvirOutFlush().then(function () {
+        if (done) return; var left = dvirOutRead().some(function (x) { return ids.indexOf(x.id) >= 0; });
+        if (!left) fin(true); else if (n < 3) setTimeout(function () { attempt(n + 1); }, n * 1000); else fin(false); }); };
+      attempt(1);
+    });
+  }
+  try { if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("online", function () { dvirOutFlush(); }); if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") dvirOutFlush(); }); setTimeout(function () { dvirOutFlush(); }, 4000); } catch (e) {}
+  /* v2.0m-ed (Matthew 12/14): the shift a LATE post-trip closes = the shift that was running when the driver stopped (stoppedAt), not the one the driver logged into when the form was filled in */
+  function dvirShiftClosedBy(stoppedAt, plate) {
+    var s = Number(stoppedAt) || 0, best = 0, pl = plate || dlPlate(); if (!(s > 0)) return 0;
+    [dlRec("dvir"), hosReadHist().dvir || {}].forEach(function (m) { Object.keys(m || {}).forEach(function (d) { var r = m[d] && m[d].pre;
+      if (r && Number(r.at) > 0 && Number(r.at) <= s && (!r.plate || !pl || samePlate(r.plate, pl))) { var v = Number(r.shiftStart) > 0 && Number(r.shiftStart) <= s ? Number(r.shiftStart) : Number(r.at); if (v > best) best = v; } }); });
+    try { var mm = readMilesLocal() || {}; Object.keys(mm).forEach(function (d) { var r = mm[d]; if (!r || typeof r !== "object") return;
+      [r.shiftStartAt, r.startedAt].concat(Object.keys(r.shifts || {})).forEach(function (v) { var n = Number(v) || 0; if (n > best && n <= s) best = n; }); }); } catch (e) {}
+    return best;
+  }
+  /* v2.0m-ed: a LATE post-trip (stopped driving earlier, filled in later) belongs to the shift that was running at stoppedAt. It never closes a shift / pre-trip that started after that. */
+  function postBeforeShift(r, t, ss) {
+    if (!r || !r.late) return false; var st = Number(r.stoppedAt) || 0, rs = Number(r.shiftStart) || 0;
+    if (st > 0 && t > 0 && st < t) return true;
+    return ss > 0 && rs > 0 && rs < ss;
   }
   /* an inspection with a defect marked NOT safe to operate blocks Available until God mode clears it (logged) */
   function dvirSoftBlock(b) { return !!b && (b.k === "carwash" || b.k === "fluids" || /^(never checked|not checked in \d+ days)$/.test(String(b.why || ""))); } /* v77.15 */
@@ -3971,7 +4039,7 @@
      odometer, no ending odometer, no post-trip since it started, last activity less than resetHours (10 h) ago) carries across
      midnight and across an app update / reload: approval, car and opening odometer carry; Available and the meter Start pass.
      10 h off in a row (HOS reset) or a post-trip ends it, and the next shift needs a pre-trip + new opening odometer. */
-  function postTripSinceAny(t) { var pl = dlPlate(), hit = null; [dlRec("dvir"), hosReadHist().dvir || {}].forEach(function (m) { Object.keys(m || {}).forEach(function (d) { var r = m[d] && m[d].post; if (r && Number(r.at) > 0 && Number(r.at) >= (Number(t) || 0) && (!r.plate || !pl || samePlate(r.plate, pl))) hit = r; }); }); return hit; }
+  function postTripSinceAny(t, ss) { var pl = dlPlate(), hit = null; ss = Number(ss) || 0; [dlRec("dvir"), hosReadHist().dvir || {}].forEach(function (m) { Object.keys(m || {}).forEach(function (d) { var r = m[d] && m[d].post; if (r && Number(r.at) > 0 && Number(r.at) >= (Number(t) || 0) && (!r.plate || !pl || samePlate(r.plate, pl)) && !postBeforeShift(r, Number(t) || 0, ss)) hit = r; }); }); return hit; }
   function shiftResetMs() { return ((hosCfg && Number(hosCfg.resetHours)) || 6) * 3600000; } /* v76d-pretrip: God-mode off-duty reset, default 6 h */
   function shiftContinues(row, now) {
     if (!row || typeof row !== "object" || !shiftOpen(row)) return false;
@@ -4051,7 +4119,7 @@
        earlier today still counts after logout/post-trip/idle; a different plate or a new Chicago day needs a new one.
        v2.0i: "this plate" = the vehicle confirmed at the login gate (dlPlate); "today" = server clock (srvNow), never the phone's. */
     var pl0 = dlPlate(), sn = srvNow(); if (!L.rec.unsafe && pl0 && L.rec.plate && samePlate(L.rec.plate, pl0) && sn != null && chiDay(at) === chiDay(sn) && at <= sn + 600000) { out.ok = true; out.why = "day"; return out; }
-    if (postTripSinceAny(at)) { out.why = "post"; return out; }
+    if (postTripSinceAny(at, Number(L.rec.shiftStart) || 0)) { out.why = "post"; return out; } /* v2.0m-ed: only a post-trip of THIS pre-trip’s shift */
     if (offDutyGapAfter(at, now) >= reset) { out.why = "off"; return out; }
     if (now - lastActiveSince(at, now) >= reset) { out.why = "idle"; return out; }
     out.ok = true; out.why = "shift"; return out;
@@ -4471,7 +4539,7 @@
   }
   function postTripSince(t) { /* v76h: the post-trip for THIS shift = any post-trip saved at/after the shift start (or login), whatever calendar day it is filed under (shift across midnight), incl. the same-day "earlier" stash */
     t = Number(t) || 0; var pl = dlPlate(), best = null, from = t > 0 ? dlYmd(t - 86400000) : "";
-    var ok = function (r) { return r && typeof r === "object" && Number(r.at) > 0 && Number(r.at) >= t && (!r.plate || !pl || samePlate(r.plate, pl)); };
+    var ok = function (r) { return r && typeof r === "object" && Number(r.at) > 0 && Number(r.at) >= t && (!r.plate || !pl || samePlate(r.plate, pl)) && !postBeforeShift(r, t, 0); };
     [dlRec("dvir"), hosReadHist().dvir || {}].forEach(function (m) { Object.keys(m || {}).forEach(function (d) { if (from && d < from) return; var o = m[d] || {};
       var c = [o.post]; Object.keys(o.earlier || {}).forEach(function (ek) { if (/^post-/.test(ek)) c.push(o.earlier[ek]); });
       c.forEach(function (r) { if (ok(r) && (!best || Number(r.at) > Number(best.at))) best = r; }); }); });
@@ -4619,6 +4687,7 @@
   }
   function dvirRefresh() {
     if (!syncOn() || !signedIn()) return Promise.resolve();
+    try { dvirOutFlush(); } catch (e) {} /* v2.0m-ed: resend any inspection the server has not confirmed yet */
     return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
       if (!o || typeof o !== "object") return; var h = hosReadHist(); h.dvir = o; try { localStorage.setItem(hosHistKey(), JSON.stringify(h)); } catch (e) {}
     }).catch(function () {}).then(function () { /* v74b: midnight check flags (rides/DRVRHSLG/{id}/missedPost/{day}) */
@@ -4694,7 +4763,7 @@
       var sc = o.scrollTop; dlRepaintAt = Date.now(); openDriverLog(o.getAttribute("data-mode"), true); var n = document.getElementById("dl-overlay"); if (n) n.scrollTop = sc; }, wait);
   }
   window.__pcsDriverLog = { data: driverLogData, open: openDriverLog };
-  window.__pcsPretrip = { state: function (n) { return preTripState(n); }, done: function () { return preTripDoneToday(); }, resetMs: function () { return shiftResetMs(); }, gap: function (t, n) { return offDutyGapAfter(t, n); }, hos: function (n) { return hosStatus(n); }, washBlock: function (n) { return washBlockNow(n); }, vehBlocks: function (n) { return vehAvailBlocks(n); }, washMsg: function () { return qd.washMsg || ""; }, dvirBlock: function () { return dvirBlock(); } }; /* v76d-pretrip test hook */
+  window.__pcsPretrip = { meta: function (n) { return driverLogData(n); }, outbox: function () { return dvirOutRead(); }, flush: function () { return dvirOutFlush(); }, state: function (n) { return preTripState(n); }, done: function () { return preTripDoneToday(); }, resetMs: function () { return shiftResetMs(); }, gap: function (t, n) { return offDutyGapAfter(t, n); }, hos: function (n) { return hosStatus(n); }, washBlock: function (n) { return washBlockNow(n); }, vehBlocks: function (n) { return vehAvailBlocks(n); }, washMsg: function () { return qd.washMsg || ""; }, dvirBlock: function () { return dvirBlock(); } }; /* v76d-pretrip test hook */
   window.__pcsGodLog = { apply: function (r, d, b, o, p) { return godLogApply(r, d, b, o, p); }, trim: function (h, r) { return godLogTrim(h, r); } }; /* v2.0m-bq test hook */
   window.__pcsHos70 = { fromRecords: function (p, r) { return hosDutyFromRecords(p, r); }, fromRows: function (r) { return hosHistFromRows(r); }, duty: function (n) { return hosDutySegs(n); } }; /* v2.0m-bp test hook */
   /* break intervals [s, e] from this phone + the server copy; an open break on another device runs to its last heartbeat */
