@@ -3886,6 +3886,7 @@
           try { localStorage.setItem("pcs-last-wash", JSON.stringify(lw)); } catch (e) {}
           if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/lastWash.json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lw) }).catch(function () {}); }
         try { if (k === "post") rec.shiftStart = (rec.late && Number(rec.stoppedAt) > 0 ? dvirShiftClosedBy(rec.stoppedAt, rec.plate) : 0) || currentShiftSince() || null; else if (k === "pre") { var cs = !state.milesNeedStart && (todayMilesRow() || readShift()) ? Number(currentShiftInfo().shiftStartedAt) || 0 : 0; rec.shiftStart = cs && preTripDoneToday() ? cs : Number(rec.at); } } catch (e) {} /* v76h: every inspection names its shift */
+        try { if (k === "post" && rec.late && Number(rec.stoppedAt) > 0) writeBackLateStop(rec.stoppedAt, rec.shiftStart); } catch (e) {} /* v2.0m-ef: the stop time he typed ends that shift */
         if (k === "pre" && Number(rec.odometer) > 0) { try { localStorage.setItem("pcs-dvir-odo", JSON.stringify({ odo: Number(rec.odometer), at: Date.now(), plate: rec.plate, driver: driverPresenceId() })); } catch (e) {} } /* v75: reused as the opening odometer */
         var all = dlRec("dvir"); all[d] = all[d] || {};
         var was = all[d][k] || ((hist.dvir || {})[d] || {})[k]; /* v76d-pretrip: keep the earlier same-day inspection (e.g. the 1:52 AM post-trip and tonight's) */
@@ -4450,7 +4451,10 @@
     try { localStorage.setItem(qOffKey(), "1"); localStorage.removeItem(qBusyKey()); } catch (e) {}
     try { hosTick(Date.now()); } catch (e) {}
     try { stopOpenRideAlert(); } catch (e) {}
-    try { var openRow = todayMilesRow(); if (openRow && Number(openRow.shiftStartAt) > 0) { closeOnlineSegment(openRow, Date.now()); openRow.lastUpdate = Date.now(); openRow.forcedLogout = { at: fl.at, by: fl.by || "God mode", reason: fl.reason || "" }; persistMilesRow(openRow); } } catch (e) {}
+    try { var fday = milesDay(), openRow = todayMilesRow(); /* v2.0m-ef: the open miles shift is CLOSED here (shiftClosed + shiftEndedAt), not left open until the next day */
+      if (!(openRow && (Number(openRow.shiftStartAt) > 0 || shiftOpen(openRow)))) { var oi = openShiftDayInfo(); if (oi && oi.row) { openRow = oi.row; fday = oi.day; } else openRow = null; }
+      if (openRow && (Number(openRow.shiftStartAt) > 0 || shiftOpen(openRow))) { var fnow = Date.now(), fat = Number(fl && fl.at) || 0;
+        closeLeftoverShift(openRow, fday, { now: fnow, endAt: fat > 0 && fat <= fnow ? fat : fnow, forced: { at: fl.at, by: fl.by || "God mode", reason: fl.reason || "" } }); persistMilesRow(openRow, fday); driverFlagMissing(fday, !dlDvirRec(fday, "post")); } } catch (e) {}
     try { releaseWakeLock(); } catch (e) {}
     state.presenceHoldUntil = Date.now() + 20000; /* v2.0m-ec */
     try { clearDriverPresence(); } catch (e) {}
@@ -4574,6 +4578,79 @@
     finishLogoutHook();
   }
   var finishLogoutHook = function () {};
+  /* v2.0m-ef (Matthew 12/14): a shift the app closes by itself (new-day gate, forced log-out) is saved under ITS OWN start and ends at the real
+     stop time: the late post-trip stop time, else the last ride completed, else the last activity. Never the moment the app was opened.
+     Start = the row's running start, else this phone's open shift, else the newest HOS piece of that day no saved shift owns, else the day's first start
+     if no saved shift owns it. Unknown start = no shift entry is written (the row is still closed), so no time is invented. */
+  function leftoverShiftStart(row, d) {
+    var have = row && row.shifts && typeof row.shifts === "object" ? row.shifts : {}, taken = {}, lastEnd = 0, best = 0, sh = null, ss = 0, sa = 0;
+    Object.keys(have).forEach(function (k) { var x = have[k] || {}; taken[String(Number(x.shiftStartedAt) || Number(k) || 0)] = 1; lastEnd = Math.max(lastEnd, Number(x.shiftEndedAt) || 0); });
+    var rs = Number(row && row.shiftStartAt) || 0; if (rs > 0) return rs;
+    try { sh = readShift(); } catch (e) {}
+    ss = sh ? Number(sh.shiftStartedAt) || 0 : 0; if (ss > 0 && !taken[String(ss)] && ss >= lastEnd) return ss;
+    try { var log = hosReadLog(); Object.keys(log).forEach(function (k) { var seg = log[k] || {}, st = Number(seg.shift) || Number(k) || 0; if (seg.day && seg.day !== d) return; if (st > best && !taken[String(st)] && st >= lastEnd && st >= (Number(row && row.startedAt) || 0)) best = st; }); } catch (e) {}
+    if (best > 0) return best;
+    sa = Number(row && row.startedAt) || 0; return sa > 0 && !taken[String(sa)] ? sa : 0;
+  }
+  function lastRideEndIn(row, start, until, now) { /* completed time of the last ride in the shift that began at start (before until, if given) */
+    var rides = row && row.rideSegments, list = Array.isArray(rides) ? rides : rides && typeof rides === "object" ? Object.keys(rides).map(function (k) { return rides[k]; }) : [], last = 0;
+    list.forEach(function (x) { var s = Number(x && x.start) || 0, e = Number(x && x.end) || 0; if (e > last && e > start && s >= start - 60000 && e <= now && (!(until > 0) || e < until)) last = e; });
+    return last;
+  }
+  function lastActivityIn(row, start, now) { var act = shiftLastActive(row); return act > start && act <= now ? act : 0; }
+  /* v2.0m-ef (Matthew 12/14: "the shift ends at the time he finished his last ride"): the end is the LATER of the late post-trip stoppedAt and the
+     last ride completed in that shift; if neither exists, the last activity. Never the time the app was opened. */
+  function realShiftEnd(row, start, now, ls, until) {
+    var lr = lastRideEndIn(row, start, until, now), late = Number(ls) || 0, end = Math.max(lr, late);
+    if (end > 0) return { end: end, src: lr >= late ? "last ride completed" : "late post-trip stop time" };
+    end = lastActivityIn(row, start, now); return { end: end, src: end > 0 ? "last activity" : "" };
+  }
+  function leftoverShiftEnd(row, start, now) { return realShiftEnd(row, start, now, 0).end; }
+  function lateStopFor(start, now) {
+    var r = null; try { r = postTripSinceAny(start); } catch (e) {}
+    var s = r && r.late ? Number(r.stoppedAt) || 0 : 0; return s > start && s <= now ? s : 0;
+  }
+  function closeLeftoverShift(row, d, o) {
+    var now = o.now, start = leftoverShiftStart(row, d), end = 0, src = "", ls = 0;
+    if (start > 0) {
+      ls = lateStopFor(start, now);
+      if (o.endAt > start && o.endAt <= now) { end = o.endAt; src = o.endSrc || "forced log-out"; }
+      else { var re = realShiftEnd(row, start, now, ls); end = re.end; src = re.src; }
+      if (!(end > 0)) { end = start; src = "unknown (zero length)"; }
+    }
+    try { closeOnlineSegment(row, end > 0 ? end : now); } catch (e) {}
+    row.shiftClosed = true; row.lastUpdate = now;
+    if (o.forced) row.forcedLogout = o.forced; else { row.staleClosedAt = now; row.autoClosed = { at: now, why: o.why }; }
+    if (start > 0) {
+      var sh = row.shifts && typeof row.shifts === "object" ? Object.assign({}, row.shifts) : {}, base = sh[String(start)] || {}, live = null;
+      try { live = readShift(); } catch (e) {}
+      if (!(live && Number(live.shiftStartedAt) === start)) live = null;
+      sh[String(start)] = Object.assign({ startOdo: Number(row.startOdometer), endOdo: null, odoMiles: null, day: d }, base, { shiftStartedAt: start, shiftEndedAt: end, endFrom: src },
+        base.endOdo != null ? {} : { skippedEnd: true, missingEnd: true }, live ? { trackedMiles: round2(live.trackedMiles), filledInMiles: round2(live.filledInMiles) } : {});
+      row.shifts = sh;
+    }
+    return { start: start, end: end, src: src };
+  }
+  /* v2.0m-ef: a LATE post-trip's stoppedAt ends the shift it closes, but never earlier than the last ride completed in that shift. */
+  function writeBackLateStop(stoppedAt, shiftStart) {
+    var s = Number(stoppedAt) || 0, now = Date.now(), want = Number(shiftStart) || 0; if (!(s > 0) || s > now || ROLE !== "driver") return false;
+    var map = readMilesLocal(), today = chicagoToday(), hitDay = "", hitKey = "", best = 0, i;
+    for (i = 0; i <= 3; i += 1) { (function (d) { var row = map[d], sh = row && row.shifts; if (!sh || typeof sh !== "object") return;
+      Object.keys(sh).forEach(function (k) { var x = sh[k] || {}, st = Number(x.shiftStartedAt) || Number(k) || 0; if (!(st > 0) || st >= s) return;
+        if (want > 0 ? st === want : (st > best && (x.missingEnd || Number(x.shiftEndedAt) > s))) { best = st; hitDay = d; hitKey = k; } }); })(addDaysYmd(today, -i)); }
+    if (!hitKey && want > 0) { for (i = 0; i <= 3; i += 1) { (function (d) { var row = map[d], sh = row && row.shifts; if (!sh || typeof sh !== "object") return;
+      Object.keys(sh).forEach(function (k) { var x = sh[k] || {}, st = Number(x.shiftStartedAt) || Number(k) || 0; if (st > best && st < s && (x.missingEnd || Number(x.shiftEndedAt) > s)) { best = st; hitDay = d; hitKey = k; } }); })(addDaysYmd(today, -i)); } }
+    if (!hitKey) return false;
+    var hrow = map[hitDay], next = 0;
+    Object.keys(hrow.shifts).forEach(function (k) { var st = Number(hrow.shifts[k] && hrow.shifts[k].shiftStartedAt) || Number(k) || 0; if (st > best && (!(next > 0) || st < next)) next = st; });
+    var re = realShiftEnd(hrow, best, now, s, next);
+    var hx = Object.assign({}, hrow.shifts[hitKey], { shiftEndedAt: re.end, endFrom: re.src });
+    hrow.shifts = Object.assign({}, hrow.shifts); hrow.shifts[hitKey] = hx; map[hitDay] = hrow; writeMilesLocal(map);
+    if (syncOn()) { var patch = {}; patch["shifts/" + hitKey + "/shiftEndedAt"] = re.end; patch["shifts/" + hitKey + "/endFrom"] = hx.endFrom;
+      try { authFetch(milesUrl(driverPresenceId(), hitDay), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).catch(function () {}); } catch (e) {} }
+    return true;
+  }
+  if (typeof window !== "undefined") window.__pcsShiftEnd = { start: function (r, d) { return leftoverShiftStart(r, d); }, end: function (r, st, n) { return leftoverShiftEnd(r, st, n); }, close: function (r, d, o) { return closeLeftoverShift(r, d, o); }, lateStop: function (s, st) { return writeBackLateStop(s, st); }, gate: function () { return driverNewDayGate(); }, force: function (fl) { return forceDriverLogout(fl); }, miles: function () { return readMilesLocal(); }, setMiles: function (m) { writeMilesLocal(m); } };
   /* v75u: an app opened with a session from an earlier Chicago day (or a shift never closed) closes that old shift, flags it
      for God mode (missing ending odometer + post-trip), and requires today's pre-trip (its odometer opens the shift). */
   function driverNewDayGate() {
@@ -4587,12 +4664,8 @@
     for (var i = 1; i <= 3; i += 1) {
       var d = addDaysYmd(today, -i), row = map[d];
       if (row && typeof row === "object" && shiftOpen(row)) {
-        var now = Date.now(); try { closeOnlineSegment(row, now); } catch (e) {}
-        row.shiftClosed = true; row.staleClosedAt = now; row.lastUpdate = now;
-        row.autoClosed = { at: now, why: "app opened next day; ending odometer and post-trip missing" };
-        var sh = row.shifts && typeof row.shifts === "object" ? Object.assign({}, row.shifts) : {};
-        sh[String(row.shiftStartAt || row.startedAt || now)] = { startOdo: Number(row.startOdometer), endOdo: null, odoMiles: null, shiftStartedAt: Number(row.shiftStartAt) || null, shiftEndedAt: now, day: d, skippedEnd: true, missingEnd: true };
-        row.shifts = sh;
+        var now = Date.now();
+        closeLeftoverShift(row, d, { now: now, why: "app opened next day; ending odometer and post-trip missing" }); /* v2.0m-ef: own start key, real stop time (never app-open time) */
         try { persistMilesRow(row, d); } catch (e) {}
         driverFlagMissing(d, !dlDvirRec(d, "post"));
         closedAny = true;
