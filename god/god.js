@@ -4603,7 +4603,10 @@
   }
 
   function bindMarkerFocus(marker, driverId) {
-    marker.on("click", function () { focusDriver(driverId); });
+    marker._gmFocusId = driverId; /* v2.0m-eh: a marker kept between refreshes is bound once and taps the driver it shows now */
+    if (marker._gmFocusBound) return;
+    marker._gmFocusBound = true;
+    marker.on("click", function () { focusDriver(marker._gmFocusId); });
   }
 
   function setFocusBar() {
@@ -4769,6 +4772,108 @@
     return window.L.divIcon({ className: "gbr-pin gbr-" + kind, iconSize: drop ? [24, 36] : [24, 24], iconAnchor: drop ? [12, 36] : [12, 12],
       html: (drop ? '<div style="position:absolute;left:11px;top:22px;width:2px;height:14px;background:#e5534b"></div>' : "") + '<div title="' + esc(label) + '" style="width:22px;height:22px;border-radius:50%;background:' + col + ';border:2px solid #0b1a10;color:#0b1a10;font:700 12px/22px system-ui;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.5)">' + ch + "</div>" });
   }
+  /* v2.0m-eh (Matthew 12/14: every marker blinked and jumped on each refresh): the markers and route lines stay on the map between
+     refreshes. Each one has a key (driver, ride, pin); a kept marker slides to its new spot over the real time since its last spot
+     (snap over 30 s or 2 miles), its icon is updated in place (the car face turns the short way), and only markers that are gone
+     are removed. Anything else put on these layers is cleared each refresh, as before. */
+  var GMK = { pool: {}, seen: null, n: 0, raf: 0, GLIDE_MIN_MS: 400, GLIDE_MAX_MS: 15000, SNAP_MS: 30000, SNAP_M: 3200 };
+  function gmBegin(layers) {
+    GMK.seen = {}; GMK.n = 0;
+    layers.forEach(function (layer) {
+      if (!layer) return;
+      var drop = [];
+      layer.eachLayer(function (l) { if (!l._gmKey || GMK.pool[l._gmKey] !== l) drop.push(l); });
+      drop.forEach(function (l) { layer.removeLayer(l); });
+    });
+  }
+  function gmEnd() {
+    Object.keys(GMK.pool).forEach(function (k) {
+      if (GMK.seen && GMK.seen[k]) return;
+      var l = GMK.pool[k]; delete GMK.pool[k];
+      try { if (l._gmLayer) l._gmLayer.removeLayer(l); } catch (e) {}
+    });
+    GMK.seen = null;
+  }
+  function gmKey(key) {
+    key = String(key || "x" + (GMK.n += 1));
+    if (GMK.seen && GMK.seen[key]) { var i = 2; while (GMK.seen[key + "#" + i]) i += 1; key = key + "#" + i; }
+    if (GMK.seen) GMK.seen[key] = true;
+    return key;
+  }
+  function gmGet(layer, key) { var l = GMK.pool[key]; if (l && (l._gmLayer !== layer || !layer.hasLayer(l))) { delete GMK.pool[key]; l = null; } return l; }
+  function gmMarker(layer, key, latlng, opts) {
+    key = gmKey(key);
+    var m = gmGet(layer, key), ll = window.L.latLng(latlng);
+    if (!m) {
+      m = window.L.marker(ll, opts).addTo(layer);
+      m._gmKey = key; m._gmLayer = layer; m._gmTo = ll; m._gmAt = Date.now(); GMK.pool[key] = m;
+      return m;
+    }
+    gmIcon(m, opts.icon);
+    if (opts.opacity != null ? m.options.opacity !== opts.opacity : m.options.opacity !== 1) { try { m.setOpacity(opts.opacity != null ? opts.opacity : 1); } catch (e) {} }
+    if ((opts.zIndexOffset || 0) !== (m.options.zIndexOffset || 0)) { try { m.setZIndexOffset(opts.zIndexOffset || 0); } catch (e) {} }
+    if (opts.title != null && m.options.title !== opts.title) { m.options.title = opts.title; try { var te = m.getElement && m.getElement(); if (te) te.title = opts.title; } catch (e) {} }
+    gmGlide(m, ll);
+    return m;
+  }
+  function gmIcon(m, icon) {
+    if (!icon) return;
+    var o = m.options.icon && m.options.icon.options, n = icon.options || {};
+    if (o && o.html === n.html && o.className === n.className && String(o.iconSize) === String(n.iconSize) && String(o.iconAnchor) === String(n.iconAnchor)) return;
+    var el = null; try { el = m.getElement && m.getElement(); } catch (e) {}
+    if (!el || !o || o.className !== n.className || String(o.iconSize) !== String(n.iconSize) || String(o.iconAnchor) !== String(n.iconAnchor) || typeof document === "undefined") { try { m.setIcon(icon); } catch (e) {} return; }
+    var face = el.querySelector && el.querySelector(".face"), deg = /rotate\((-?[\d.]+)deg\)/.exec(n.html || "");
+    var tmp = document.createElement("div"); tmp.innerHTML = n.html || "";
+    var nFace = tmp.querySelector(".face");
+    if (face && nFace && deg && face.innerHTML === nFace.innerHTML) { /* same car: turn the face (short way) instead of redrawing */
+      var cur = face._gmDeg != null ? face._gmDeg : (function () { var c = /rotate\((-?[\d.]+)deg\)/.exec(face.style.transform || ""); return c ? +c[1] : 0; })();
+      var want = +deg[1], d = (((want - cur) % 360) + 540) % 360 - 180;
+      face._gmDeg = cur + d;
+      face.style.transition = "transform 0.8s ease-out";
+      face.style.transform = "rotate(" + face._gmDeg + "deg)";
+      nFace.parentNode.replaceChild(face, nFace); /* keep the turning face, refresh the rest (name tag, focus ring) */
+    }
+    el.innerHTML = ""; while (tmp.firstChild) el.appendChild(tmp.firstChild);
+    m.options.icon = icon;
+  }
+  function gmGlide(m, ll) {
+    var now = Date.now(), to = m._gmTo;
+    if (to && to.lat === ll.lat && to.lng === ll.lng) return; /* same spot: keep sliding */
+    var cur = null; try { cur = m.getLatLng(); } catch (e) {}
+    var gap = now - (m._gmAt || now);
+    m._gmTo = ll; m._gmAt = now;
+    if (!cur || !(gap > 0) || gap > GMK.SNAP_MS || cur.distanceTo(ll) > GMK.SNAP_M || typeof requestAnimationFrame !== "function" || (typeof document !== "undefined" && document.hidden)) {
+      m._gmSeg = null; try { m.setLatLng(ll); } catch (e) {} return;
+    }
+    m._gmSeg = { a: cur, b: ll, t0: now, dur: Math.max(GMK.GLIDE_MIN_MS, Math.min(GMK.GLIDE_MAX_MS, gap)) };
+    if (!GMK.raf) GMK.raf = requestAnimationFrame(gmStep);
+  }
+  function gmStep() {
+    GMK.raf = 0;
+    var now = Date.now(), more = false;
+    Object.keys(GMK.pool).forEach(function (k) {
+      var m = GMK.pool[k], g = m._gmSeg; if (!g) return;
+      var u = Math.max(0, Math.min(1, (now - g.t0) / g.dur));
+      try { m.setLatLng(u >= 1 ? g.b : window.L.latLng(g.a.lat + (g.b.lat - g.a.lat) * u, g.a.lng + (g.b.lng - g.a.lng) * u)); } catch (e) {}
+      if (u >= 1) m._gmSeg = null; else more = true;
+    });
+    if (more) GMK.raf = requestAnimationFrame(gmStep);
+  }
+  window.__pcsGodKeep = { pool: function () { return GMK.pool; }, step: gmStep, cfg: GMK }; /* test hook */
+  function gmLine(layer, key, latlngs, opts) {
+    key = gmKey(key);
+    var pl = gmGet(layer, key);
+    if (!pl) { pl = window.L.polyline(latlngs, opts).addTo(layer); pl._gmKey = key; pl._gmLayer = layer; pl._gmSig = JSON.stringify(latlngs); GMK.pool[key] = pl; return pl; }
+    var sig = JSON.stringify(latlngs); if (pl._gmSig !== sig) { pl._gmSig = sig; pl.setLatLngs(latlngs); }
+    var st = {}, ch = false; Object.keys(opts).forEach(function (k) { if (k !== "className" && pl.options[k] !== opts[k]) { st[k] = opts[k]; ch = true; } });
+    if (ch) pl.setStyle(st);
+    if (opts.className && pl.options.className !== opts.className) {
+      var pe = null; try { pe = pl.getElement && pl.getElement(); } catch (e) {}
+      if (pe && pe.setAttribute) pe.setAttribute("class", String(pe.getAttribute("class") || "").replace(pl.options.className, opts.className));
+      pl.options.className = opts.className;
+    }
+    return pl;
+  }
   function gbrDraw(trips, layer, bounds) {
     var focus = state.focusDriverId ? String(state.focusDriverId) : "", live = {};
     GBR.focusPts = [];
@@ -4780,10 +4885,10 @@
       var latlngs = road || line.map(function (p) { return [p.lat, p.lng]; });
       var mine = !!focus && t.driverId === focus;
       var style = mine ? { color: "#f2c94c", weight: 7, opacity: 1 } : focus ? { color: "#c9a24a", weight: 3, opacity: 0.85 } : { color: "#d4b15a", weight: 5, opacity: 0.9 };
-      if (latlngs.length >= 2) { var pl = window.L.polyline(latlngs, Object.assign({ className: "gbr-route" + (mine ? " gbr-route-focus" : "") }, style)).addTo(layer); if (mine && pl.bringToFront) pl.bringToFront(); }
+      if (latlngs.length >= 2) { var pl = gmLine(layer, "gl:" + t.key, latlngs, Object.assign({ className: "gbr-route" + (mine ? " gbr-route-focus" : "") }, style)); if (mine && pl.bringToFront) pl.bringToFront(); }
       legs.forEach(function (p) {
         var lbl = t.name + " · " + t.rider + " · " + (p.kind === "pickup" ? "pickup" : p.kind === "drop" ? "drop-off" : "stop " + p.n);
-        window.L.marker([p.lat, p.lng], { icon: gbrPin(p.kind, lbl, p.n), zIndexOffset: mine ? 900 : 200, opacity: !focus || mine ? 1 : 0.7, title: lbl }).addTo(layer);
+        gmMarker(layer, "gp:" + t.key + ":" + p.kind + ":" + (p.n || ""), [p.lat, p.lng], { icon: gbrPin(p.kind, lbl, p.n), zIndexOffset: mine ? 900 : 200, opacity: !focus || mine ? 1 : 0.7, title: lbl });
         if (bounds) bounds.push([p.lat, p.lng]);
         if (mine) GBR.focusPts.push([p.lat, p.lng]);
       });
@@ -4794,8 +4899,7 @@
   /* ===== end v2.0d.5 board route ===== */
   function syncMap() {
     if (!ensureMap()) return;
-    markerLayer.clearLayers();
-    routeLayer.clearLayers();
+    gmBegin([markerLayer, routeLayer]); /* v2.0m-eh: markers are kept and moved, not cleared and redrawn */
     driverMarkers = {};
 
     var bounds = [];
@@ -4835,11 +4939,11 @@
       if (lat != null) {
         var pairedFocused = !!(driver && state.focusDriverId && driver.id === state.focusDriverId);
         var pairedBg = isBackgroundDriver(driver);
-        var pairedMarker = window.L.marker([lat, lng], {
+        var pairedMarker = gmMarker(markerLayer, driver && driver.id ? "d:" + driver.id : "pr:" + (ride.id || ride.key || label), [lat, lng], {
           icon: markerIcon("paired", label + (pairedBg ? " · app in background, seen " + agoText(driver.lastSeenAt) : ""), pairedFocused),
           zIndexOffset: pairedFocused ? 1000 : 700,
           opacity: pairedBg ? 0.5 : 1
-        }).addTo(markerLayer);
+        });
         if (driver && driver.id) {
           driverMarkers[driver.id] = pairedMarker;
           bindMarkerFocus(pairedMarker, driver.id);
@@ -4854,7 +4958,7 @@
     /* v77.10: signal gone >60 min: gray pin at the last known spot, with the last-seen time */
     (state.lostDrivers || []).forEach(function (driver) {
       if (!isCoord(driver.lat) || !isCoord(driver.lng)) return;
-      window.L.marker([+driver.lat, +driver.lng], { icon: markerIcon("car", shortName(driver.name, "Driver") + " \u00b7 SIGNAL LOST \u00b7 last seen " + ctClock(driver.lastSeenAt), false, null), zIndexOffset: 100, opacity: 0.4 }).addTo(markerLayer);
+      gmMarker(markerLayer, "lost:" + (driver.id || driver.name || ""), [+driver.lat, +driver.lng], { icon: markerIcon("car", shortName(driver.name, "Driver") + " \u00b7 SIGNAL LOST \u00b7 last seen " + ctClock(driver.lastSeenAt), false, null), zIndexOffset: 100, opacity: 0.4 });
     });
     /* Free online drivers (no rider): car + name. */
     drivers.forEach(function (driver) {
@@ -4869,11 +4973,11 @@
       var freeFocused = !!(state.focusDriverId && driver.id === state.focusDriverId);
       var freeBg = isBackgroundDriver(driver);
       if (freeBg) freeLabel += " · app in background, seen " + agoText(driver.lastSeenAt);
-      var freeMarker = window.L.marker(here, {
+      var freeMarker = gmMarker(markerLayer, driver.id ? "d:" + driver.id : "free:" + (driver.name || ""), here, {
         icon: markerIcon("car", freeLabel, freeFocused, godHeading(driver)),
         zIndexOffset: freeFocused ? 1000 : (freeBg ? 300 : 500),
         opacity: freeBg ? 0.5 : 1
-      }).addTo(markerLayer);
+      });
       if (driver.id) {
         driverMarkers[driver.id] = freeMarker;
         bindMarkerFocus(freeMarker, driver.id);
@@ -4886,12 +4990,13 @@
       if (!isOpenRequest(ride)) return;
       if (!isCoord(ride.pickupLat) || !isCoord(ride.pickupLng)) return;
       var here = [+ride.pickupLat, +ride.pickupLng];
-      window.L.marker(here, {
+      gmMarker(markerLayer, "rq:" + (ride.id || ride.key || ride.name || ""), here, {
         icon: markerIcon("person", shortName(ride.name, "Rider")),
         zIndexOffset: 400
-      }).addTo(markerLayer);
+      });
       bounds.push(here);
     });
+    gmEnd(); /* v2.0m-eh: markers and lines that are gone come off the map */
 
     var focused = state.focusDriverId ? focusTarget(state.focusDriverId) : null;
     if (state.focusDriverId && focused && focused.latlng) {

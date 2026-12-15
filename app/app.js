@@ -11455,9 +11455,24 @@
     for (i = 0; i < S.length; i += 1) { var d = haversineMi(here.lat, here.lng, S[i].lat, S[i].lng); if (d < best) { best = d; k = i; } }
     return k;
   }
-  function navCueKindFromText(text) {
+  /* v2.0m-eh (Matthew 12/14: exits and merges showed a straight arrow). A merge / ramp / exit / fork / keep-left-right step is never "straight":
+     (1) its side comes from the modifier ("slight right"), else from the words ("on the right", "keep left"), as a slight left / slight right arrow;
+     (2) Google Routes often gives no side at all ("Merge onto I-69/US-59 N", "Take exit 23B toward ..."), so the side and the size of the bend are read
+         from the route line itself, the way it bends at that maneuver point (the same road Apple Maps draws). Roundabouts are left alone. */
+  function navCueIsExit(type, text) {
+    var t = String(type || "").toLowerCase(), lo = String(text || "").toLowerCase();
+    if (/roundabout|rotary/.test(t) || /roundabout|rotary/.test(lo)) return false;
+    if (/ramp|fork|merge|exit|keep/.test(t)) return true;
+    var cut = lo.search(/\s(?:onto|toward)\s/); if (cut >= 0) lo = lo.slice(0, cut);
+    return /\b(?:merge|ramp|exit|fork|keep (?:left|right))\b/.test(lo);
+  }
+  function navCueExitSide(lo) { /* "on the right", "keep left", "ramp left" ...; "Use the right 2 lanes" is about lanes, not the side */
+    var lane = /^use\b/.test(lo), m = /\bon the (left|right)\b/.exec(lo) || (lane ? null : /\b(left|right)\b/.exec(lo));
+    return m ? "slight-" + m[1] : "";
+  }
+  function navCueKindFromText(text, exitStep) {
     var lo = String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
-    var cut = lo.search(/\s(?:onto|on|toward|at)\s/);
+    var cut = exitStep ? lo.search(/\s(?:onto|toward|at)\s|\son\s(?!the (?:left|right)\b)/) : lo.search(/\s(?:onto|on|toward|at)\s/);
     if (cut >= 0) lo = lo.slice(0, cut).trim();
     lo = lo.replace(/\bdestination\b[\s\S]*$/, "").trim();
     if (!lo) return "straight";
@@ -11468,20 +11483,59 @@
       [/sharp right/, "sharp-right"],
       [/slight right|keep right|bear right|merge right|fork right/, "slight-right"],
       [/turn left|\bleft turn\b/, "left"],
-      [/turn right|\bright turn\b/, "right"],
-      [/\bleft\b/, "left"],
-      [/\bright\b/, "right"]
+      [/turn right|\bright turn\b/, "right"]
     ];
     var i;
     for (i = 0; i < rules.length; i += 1) if (rules[i][0].test(lo)) return rules[i][1];
+    if (exitStep) { var es = navCueExitSide(lo); if (es) return es; return "straight"; }
+    if (/\bleft\b/.test(lo)) return "left";
+    if (/\bright\b/.test(lo)) return "right";
     return "straight";
   }
-  function navCueKind(type, modifier, text) {
+  /* How the route line bends at a maneuver point: heading over the last 0.15 mi in vs. the next 0.15 mi out. Degrees, + = right. Null if the line can't say. */
+  var navBendMemo = { line: null, len: 0, m: {} };
+  function navCueBend(line, lat, lng) {
+    if (!line || line.length < 3 || !isFinite(lat) || !isFinite(lng)) return null;
+    var bm = navBendMemo;
+    if (bm.line !== line || bm.len !== line.length) bm = navBendMemo = { line: line, len: line.length, m: {} };
+    var mk = lat + "," + lng; if (bm.m[mk] !== undefined) return bm.m[mk];
+    var res = null;
+    try {
+      var pj = navProjectRaw(line, lat, lng);
+      if (pj.off <= 0.08) {
+        var cos = Math.cos(lat * Math.PI / 180) * 69.172, cum = [0], i;
+        for (i = 1; i < line.length; i += 1) cum.push(cum[i - 1] + Math.sqrt(Math.pow((line[i][1] - line[i - 1][1]) * cos, 2) + Math.pow((line[i][0] - line[i - 1][0]) * 69.172, 2)));
+        var total = cum[cum.length - 1];
+        var at = function (d) {
+          d = Math.max(0, Math.min(total, d));
+          var j = 1; while (j < cum.length - 1 && cum[j] < d) j += 1;
+          var seg = cum[j] - cum[j - 1], f = seg > 0 ? (d - cum[j - 1]) / seg : 0;
+          return { x: (line[j - 1][1] + (line[j][1] - line[j - 1][1]) * f) * cos, y: (line[j - 1][0] + (line[j][0] - line[j - 1][0]) * f) * 69.172 };
+        };
+        var d0 = pj.mi, a = at(d0 - 0.15), b = at(d0), c = at(d0 + 0.15);
+        var inLen = Math.min(0.15, d0), outLen = Math.min(0.15, total - d0);
+        if (inLen >= 0.02 && outLen >= 0.02) {
+          var h1 = Math.atan2(b.x - a.x, b.y - a.y), h2 = Math.atan2(c.x - b.x, c.y - b.y), dd = (h2 - h1) * 180 / Math.PI;
+          while (dd > 180) dd -= 360; while (dd < -180) dd += 360;
+          res = dd;
+        }
+      }
+    } catch (e) { res = null; }
+    bm.m[mk] = res;
+    return res;
+  }
+  function navCueKindFromBend(deg) {
+    if (deg == null || !isFinite(deg) || Math.abs(deg) < 5) return "straight";
+    var side = deg > 0 ? "right" : "left", a = Math.abs(deg);
+    return a < 60 ? "slight-" + side : side;
+  }
+  function navCueKind(type, modifier, text, geo) {
     var t = String(type || "").toLowerCase().replace(/[_-]+/g, " ").trim();
     var m = String(modifier || "").toLowerCase().replace(/[_-]+/g, " ").trim();
+    var exitStep = t !== "arrive" && t !== "depart" && navCueIsExit(t, text);
     if (t === "arrive" || t === "depart") return navCueKindFromText(text);
     if (!m) {
-      var gm = /^(?:turn|ramp|fork|merge|roundabout|exit)?\s*(sharp left|sharp right|slight left|slight right|uturn|u turn|left|right|straight)$/.exec(t);
+      var gm = /^(?:turn|ramp|fork|merge|keep|roundabout|exit)?\s*(sharp left|sharp right|slight left|slight right|uturn|u turn|left|right|straight)$/.exec(t);
       if (gm) m = gm[1].replace("u turn", "uturn");
     }
     if (m === "uturn" || m === "u turn" || t === "uturn") return "uturn";
@@ -11492,7 +11546,9 @@
     if (m === "slight right") return "slight-right";
     if (m === "right") return "right";
     if (m === "straight") return "straight";
-    return navCueKindFromText(text);
+    var k = navCueKindFromText(text, exitStep);
+    if (exitStep && k === "straight" && geo) k = navCueKindFromBend(navCueBend(geo.line, +geo.lat, +geo.lng));
+    return k;
   }
   /* Miles still to drive along the route. Straight-line only when the car or the maneuver is off the line. */
   function navCueMiles(line, here, lat, lng) {
@@ -11551,7 +11607,7 @@
     var st = document.createElement("style"); st.id = "pcs-turn-cue-style"; st.textContent = NAV_CUE_CSS;
     if (document.head) document.head.appendChild(st);
   }
-  if (typeof window !== "undefined") window.__pcsTurnCue = { kind: navCueKind, dist: navCueDist, miles: navCueMiles, pick: navPickStep, project: navProject, svg: navCueSvg, html: navCueHtml, css: function () { return NAV_CUE_CSS; } };
+  if (typeof window !== "undefined") window.__pcsTurnCue = { kind: navCueKind, bend: navCueBend, dist: navCueDist, miles: navCueMiles, pick: navPickStep, project: navProject, svg: navCueSvg, html: navCueHtml, css: function () { return NAV_CUE_CSS; } };
   /* road miles left along the route line from the GPS point, and the share of the whole line that is left (null = car not on the line).
      A route that goes out and comes back along the same corridor (exit, U-turn, frontage road) passes the car twice, so the spot on the
      line is searched only just behind / ahead of where the car was last (continuity), never "the nearest part of the line anywhere". */
@@ -11604,7 +11660,7 @@
     var S = R.steps || [];
     if (S.length) {
       var k = navPickStep(S, gps, R.line);
-      out.text = S[k].text; out.mi = navCueMiles(R.line, gps, S[k].lat, S[k].lng); out.kind = navCueKind(S[k].type, S[k].modifier, S[k].text);
+      out.text = S[k].text; out.mi = navCueMiles(R.line, gps, S[k].lat, S[k].lng); out.kind = navCueKind(S[k].type, S[k].modifier, S[k].text, { line: R.line, lat: S[k].lat, lng: S[k].lng });
     }
     return out;
   }
@@ -14752,7 +14808,7 @@
     if (String(ride.status || "").toLowerCase() === "accepted") loadChatMessages();
     var onlyDriver = !statusChanged && !placesChanged && !identityChanged && !cardChanged && driverChanged && state.screen === screen;
     if (onlyDriver && carMarker && isCoord(state.driverLat) && isCoord(state.driverLng)) {
-      carMarker.setLatLng([+state.driverLat, +state.driverLng]);
+      navGlideTo([+state.driverLat, +state.driverLng]); /* v2.0m-eh: slide, don't jump */
       refreshDriverEtaDom();
       updateCancelCopyDom();
       return;
@@ -19302,7 +19358,7 @@
     var M = state.meter, here = meterHerePt();
     if (!M || !M.dest || !here || !meterRoute || !meterRoute.steps || !meterRoute.steps.length) return null;
     var gps = navCueHere(here), S = meterRoute.steps, k = navPickStep(S, gps, meterRoute.line);
-    return { text: S[k].text, mi: navCueMiles(meterRoute.line, gps, S[k].lat, S[k].lng), kind: navCueKind(S[k].type, S[k].modifier, S[k].text) };
+    return { text: S[k].text, mi: navCueMiles(meterRoute.line, gps, S[k].lat, S[k].lng), kind: navCueKind(S[k].type, S[k].modifier, S[k].text, { line: meterRoute.line, lat: S[k].lat, lng: S[k].lng }) };
   }
   function meterTurnHtml() {
     navCueStyle();
@@ -22285,8 +22341,11 @@
   }
   /* v72x (Matthew: follow mode snapped every second): the arrow glides from fix to fix over ~1 s (requestAnimationFrame) and,
      in Follow, the map pans with it at the SAME zoom (no setView/zoom reset per GPS update, no animation restarts). */
-  var glide = { from: null, to: null, t0: 0, raf: 0 };
+  var glide = { from: null, to: null, t0: 0, raf: 0, dur: 1000, at: 0 };
   var GLIDE_MS = 1000;
+  /* v2.0m-eh (Matthew 12/14: the car icon still jumped): points come 1-10 s apart, so a slide lasts the real time since the last
+     point (1 s minimum, as before; 15 s max) at a steady pace instead of always 1 s; the arrow is still moving when the next one comes. */
+  var GLIDE_MAX_MS = 15000;
   /* v2.0m-dh (Matthew 12/11: "the map is still not smooth, a 1-2 second delay with a lag"). This ran liveMap.panTo() every animation frame
      (~60/s). Leaflet's panTo/panBy fires "moveend" on EVERY call, even for a 0 px move, and every route line (and tile layer) re-clips and
      redraws its whole path on each "moveend": the route was rebuilt about 60 times a second. Now: under 1 px = no pan at all; otherwise the map
@@ -22321,7 +22380,7 @@
   function glideStep(t) {
     glide.raf = 0;
     if (!carMarker || !glide.to) return;
-    var k = Math.max(0, Math.min(1, (t - glide.t0) / GLIDE_MS));
+    var k = Math.max(0, Math.min(1, (t - glide.t0) / (glide.dur || GLIDE_MS)));
     var lat = glide.from.lat + (glide.to.lat - glide.from.lat) * k, lng = glide.from.lng + (glide.to.lng - glide.from.lng) * k;
     var ll = window.L.latLng(lat, lng);
     try { carMarker.setLatLng(ll); } catch (e) {}
@@ -22451,6 +22510,7 @@
   function navGlideTo(pt) {
     if (!carMarker || !window.L) return;
     if (ROLE === "driver" && navDrUse(pt)) return; /* v2.0m-db: predicted arrow every frame */
+    if (ROLE === "driver" && navDr.late && Math.abs(navDr.late[0] - pt[0]) < 1e-7 && Math.abs(navDr.late[1] - pt[1]) < 1e-7) return; /* v2.0m-eh */
     var to = window.L.latLng(pt[0], pt[1]), cur = null;
     try { cur = carMarker.getLatLng(); } catch (e) {}
     if (glide.to && Math.abs(glide.to.lat - to.lat) < 1e-7 && Math.abs(glide.to.lng - to.lng) < 1e-7) return; /* same fix: keep gliding */
@@ -22458,6 +22518,8 @@
       carMarker.setLatLng(to); glide.to = to; navFollowPan(to); return;
     }
     glide.from = cur; glide.to = to; glide.t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var gap = glide.at ? glide.t0 - glide.at : 0; glide.at = glide.t0;
+    glide.dur = gap > 30000 ? GLIDE_MS : Math.max(GLIDE_MS, Math.min(GLIDE_MAX_MS, gap)); /* v2.0m-eh */
     if (!glide.raf) glide.raf = requestAnimationFrame(glideStep);
   }
   window.__pcsGlide = function () { return { gliding: !!glide.raf, to: glide.to && [glide.to.lat, glide.to.lng] }; };
@@ -22467,7 +22529,7 @@
      A new fix is blended in over 250 ms from wherever the arrow is drawn (no jump); if the arrow is ahead of the new fix it slows
      down instead of going backward. Under 1 m/s: no prediction, it sits at the fix. EVERY fix is used: no accuracy, age or jump gate
      (cv's gate dropped fixes = the 7-9 s freeze). Display only: state.hereLat/hereLng, miles, route and turns are untouched. */
-  var NAVDR = { CAP_MS: 3000, /* v2.0m-dj (Matthew 12/12): was 1500; iPad fixes come 1-3 s apart, so the arrow keeps gliding up to 3 s */ BLEND_MS: 250, STOP_BLEND_MS: 300, MIN_MPS: 1, MAX_MPS: 50, SNAP_M: 1500, AHEAD_RATE: 0.8 };
+  var NAVDR = { CAP_MS: 3000, /* v2.0m-dj (Matthew 12/12): was 1500; iPad fixes come 1-3 s apart, so the arrow keeps gliding up to 3 s */ BLEND_MS: 250, STOP_BLEND_MS: 300, MIN_MPS: 1, MAX_MPS: 50, SNAP_M: 1500, AHEAD_RATE: 0.8, GAP_MAX_MS: 10000 /* v2.0m-eh */ };
   var navDr = { s: null, prev: null, n: 0, frames: 0, raf: 0 };
   function navDrNow() { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
   /* one GPS fix in (every fix, called from onGpsFix): speed + heading for the prediction, and the blend from the arrow's current spot */
@@ -22476,6 +22538,9 @@
     var lat = +c.latitude, lng = +c.longitude; if (!isFinite(lat) || !isFinite(lng)) return null;
     now = now == null ? navDrNow() : now;
     var old = navDr.s, k = Math.cos(lat * Math.PI / 180);
+    var pts0 = pos.timestamp != null && isFinite(+pos.timestamp) ? +pos.timestamp : 0;
+    if (old && old.pts && pts0 && pts0 < old.pts) { navDr.late = [lat, lng]; return null; } /* v2.0m-eh: an older fix that came in late never pulls the arrow back */
+    navDr.late = null;
     var dE = old ? (lng - old.lng) * 111320 * k : 0, dN = old ? (lat - old.lat) * 111320 : 0, moved = Math.sqrt(dE * dE + dN * dN);
     var dt = old ? (now - old.at) / 1000 : 0;
     var acc = c.accuracy != null && isFinite(c.accuracy) && c.accuracy >= 0 ? +c.accuracy : 10, own = c.speed != null && isFinite(c.speed) && c.speed >= 0;
@@ -22493,7 +22558,11 @@
     } else hdg = old ? old.hdg : null;
     var moving = mps >= NAVDR.MIN_MPS && hdg != null;
     var r = moving ? hdg * Math.PI / 180 : 0;
-    var s = { lat: lat, lng: lng, k: k, at: now, acc: acc, mps: mps, hdg: hdg, moving: moving, vE: moving ? Math.sin(r) * mps : 0, vN: moving ? Math.cos(r) * mps : 0, oE: 0, oN: 0, oA: 0, uE: 0, uN: 0, snap: false, started: false, blend: NAVDR.BLEND_MS };
+    /* v2.0m-eh (Matthew 12/14: the arrow still stopped and jumped): when fixes come further apart than 3 s (2-10 s on the iPhone), the
+       arrow keeps gliding for the real time between the last fixes (up to 10 s) instead of stopping at 3 s; 1-3 s apart: unchanged. */
+    var gapMs = old ? now - old.at : 0, cap = NAVDR.CAP_MS;
+    if (gapMs > NAVDR.CAP_MS && gapMs <= NAVDR.GAP_MAX_MS * 3) cap = Math.min(NAVDR.GAP_MAX_MS, Math.max(gapMs, old.gap || 0) * 1.15);
+    var s = { lat: lat, lng: lng, k: k, at: now, acc: acc, mps: mps, hdg: hdg, moving: moving, cap: cap, gap: gapMs, pts: pts0, vE: moving ? Math.sin(r) * mps : 0, vN: moving ? Math.cos(r) * mps : 0, oE: 0, oN: 0, oA: 0, uE: 0, uN: 0, snap: false, started: false, blend: NAVDR.BLEND_MS };
     var cur = null; /* offset = where the arrow is drawn right now minus the new fix, in meters */
     try { if (carMarker) { var m0 = carMarker.getLatLng(); if (m0 && isFinite(m0.lat)) cur = { lat: m0.lat, lng: m0.lng }; } } catch (e) {}
     if (!cur && old) cur = navDrPos(old, now);
@@ -22510,7 +22579,7 @@
   }
   /* pure: where the arrow is drawn at time `now` for sample s */
   function navDrPos(s, now) {
-    var tau = Math.max(0, Math.min(NAVDR.CAP_MS, now - s.at)), sec = tau / 1000;
+    var tau = Math.max(0, Math.min(s.cap || NAVDR.CAP_MS, now - s.at)), sec = tau / 1000;
     var e = 0, n = 0;
     if (s.moving) { e = s.vE * sec; n = s.vN * sec; }
     var bl = s.blend || (s.moving ? NAVDR.BLEND_MS : NAVDR.STOP_BLEND_MS), x = Math.min(1, tau / bl), w = 1 - x * x * (3 - 2 * x);
@@ -22536,9 +22605,9 @@
         if (!f || f.d > 60) { s.rm0 = -1; return p; } prevM = s.rm0 = f.m; navDr.rmLine = line; navDr.rmFix = f.m; }
       if (prevM < 0) return p;
       /* Harry 12/12: the predicted spot is matched only from 30 m behind the fix to speed x 3 s + 50 m ahead of it */
-      var q = navDrOnLine(line, cum, p.lat, p.lng, prevM, s.mps * (NAVDR.CAP_MS / 1000) + 50); if (!q) return p;
+      var q = navDrOnLine(line, cum, p.lat, p.lng, prevM, s.mps * ((s.cap || NAVDR.CAP_MS) / 1000) + 50); if (!q) return p;
       var m = Math.max(prevM, q.m);
-      var cap = prevM + s.mps * (NAVDR.CAP_MS / 1000) + 50; /* never jump ahead more than the capped glide distance (+50 m) */
+      var cap = prevM + s.mps * ((s.cap || NAVDR.CAP_MS) / 1000) + 50; /* never jump ahead more than the capped glide distance (+50 m) */
       if (m > cap) m = Math.max(prevM, cap);
       var lim = s.rlim;
       if (lim === undefined) {
@@ -22574,7 +22643,7 @@
     }
     return best;
   }
-  function navDrDone(s, now) { var tau = now - s.at; return s.moving ? tau >= Math.max(NAVDR.CAP_MS, s.blend || 0) : tau >= (s.blend || NAVDR.STOP_BLEND_MS); }
+  function navDrDone(s, now) { var tau = now - s.at; return s.moving ? tau >= Math.max(s.cap || NAVDR.CAP_MS, s.blend || 0) : tau >= (s.blend || NAVDR.STOP_BLEND_MS); }
   function navDrStep(t) {
     glide.raf = 0;
     var s = navDr.s;
@@ -22588,7 +22657,7 @@
   /* navGlideTo hook: true when the arrow is being drawn from the prediction for this fix */
   function navDrUse(pt) {
     var s = navDr.s;
-    if (!s || Math.abs(s.lat - pt[0]) > 1e-7 || Math.abs(s.lng - pt[1]) > 1e-7 || navDrNow() - s.at > NAVDR.CAP_MS) return false;
+    if (!s || Math.abs(s.lat - pt[0]) > 1e-7 || Math.abs(s.lng - pt[1]) > 1e-7 || navDrNow() - s.at > (s.cap || NAVDR.CAP_MS)) return false;
     if (s.started) return true; /* same fix again: keep drawing */
     s.started = true;
     if (s.snap || typeof requestAnimationFrame !== "function" || document.hidden) {

@@ -299,25 +299,41 @@
   function draw(d, showCar) {
     if (!S.map || !S.layers) return;
     var L = window.L, pts = [], route = [];
-    S.layers.clearLayers();
+    /* v2.0m-eh (Matthew 12/14: the map blinked on every car point): the route line and the pickup / stop / drop-off pins stay on
+       the map and are only moved or reshaped when their own data changes (setLatLngs / setLatLng); nothing is cleared per point. */
+    var K = S.kept || (S.kept = { sig: {} });
     if (Array.isArray(d.route)) d.route.slice(0, 120).forEach(function (p) { var a = Array.isArray(p) ? pt({ lat: p[0], lng: p[1] }) : null; if (a) route.push(a); });
-    if (route.length > 1 && d.status !== "completed" && d.status !== "cancelled") {
-      L.polyline(route, { color: "#0B3D91", weight: 9, opacity: 0.85, interactive: false }).addTo(S.layers);
-      L.polyline(route, { color: "#1E88FF", weight: 5, opacity: 1, interactive: false }).addTo(S.layers);
+    var showRoute = route.length > 1 && d.status !== "completed" && d.status !== "cancelled", rSig = showRoute ? JSON.stringify(route) : "";
+    if (!showRoute) { keptDrop(K, "rA"); keptDrop(K, "rB"); }
+    else if (K.rA && K.rB) { if (K.sig.r !== rSig) { K.rA.setLatLngs(route); K.rB.setLatLngs(route); } }
+    else {
+      K.rA = L.polyline(route, { color: "#0B3D91", weight: 9, opacity: 0.85, interactive: false }).addTo(S.layers);
+      K.rB = L.polyline(route, { color: "#1E88FF", weight: 5, opacity: 1, interactive: false }).addTo(S.layers);
+      try { K.rB.bringToBack(); K.rA.bringToBack(); } catch (e) {} /* under the pins, as before */
     }
-    function dot(p, color, title) { var a = pt(p); if (!a) return; pts.push(a); L.circleMarker(a, { radius: 9, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).bindTooltip(title).addTo(S.layers); }
-    dot(d.pickup, "#2e9d4f", "Pickup");
-    var sl = stopsOf(d);
+    K.sig.r = rSig;
+    function dot(p, color, title, slot) {
+      var a = pt(p); if (!a) { keptDrop(K, slot); return; } pts.push(a);
+      if (K[slot]) { var o = K[slot].getLatLng(); if (o.lat !== a[0] || o.lng !== a[1]) K[slot].setLatLng(a); return; }
+      K[slot] = L.circleMarker(a, { radius: 9, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).bindTooltip(title).addTo(S.layers);
+    }
+    dot(d.pickup, "#2e9d4f", "Pickup", "pk");
+    var sl = stopsOf(d), sSig = JSON.stringify(sl.map(function (s) { return [s.p, s.done]; }));
+    if (K.sig.s !== sSig) { (K.stops || []).forEach(function (m) { try { S.layers.removeLayer(m); } catch (e) {} }); K.stops = null; }
+    var mk = !K.stops; if (mk) K.stops = [];
     sl.forEach(function (s, i) { /* v76g: numbered stop pins, in driving order */
       if (!s.p) return;
       pts.push(s.p);
-      L.marker(s.p, { icon: L.divIcon({ className: "fl-stopico" + (s.done ? " done" : ""), iconSize: [32, 32], iconAnchor: [16, 16], html: "<div>" + (i + 1) + "</div>" }), keyboard: false, zIndexOffset: 500 })
-        .bindTooltip("Stop " + (sl.length > 1 ? (i + 1) + " " : "") + (s.done ? "(visited)" : "")).addTo(S.layers);
+      if (!mk) return;
+      K.stops.push(L.marker(s.p, { icon: L.divIcon({ className: "fl-stopico" + (s.done ? " done" : ""), iconSize: [32, 32], iconAnchor: [16, 16], html: "<div>" + (i + 1) + "</div>" }), keyboard: false, zIndexOffset: 500 })
+        .bindTooltip("Stop " + (sl.length > 1 ? (i + 1) + " " : "") + (s.done ? "(visited)" : "")).addTo(S.layers));
     });
-    dot(d.dest, "#c0392b", "Drop-off");
+    K.sig.s = sSig;
+    dot(d.dest, "#c0392b", "Drop-off", "dp");
     var car = showCar ? pt(d.pos) : null;
+    if (car && S.fix && S.fix.at && d.pos && num(d.pos.at) && num(d.pos.at) < S.fix.at) car = S.fix.p; /* v2.0m-eh: an older point that came in late is ignored */
     if (car) pts.push(car);
-    carMove(car);
+    carMove(car, d.pos && num(d.pos.at));
     var key = (d.status || "") + (car ? "c" : ""), now = Date.now();
     var sz = S.map.getSize(), szKey = sz ? sz.x + "x" + sz.y : "";
     var refit = S.fitted && S.lastKey === key && now < (S.overviewUntil || 0) && S.fitSize !== szKey && now >= (S.userUntil || 0); /* the map settled to its real size */
@@ -381,39 +397,47 @@
     S.autoAt = now; S.autoZ = z;
     m.fitBounds(b, { padding: [AUTO_PAD, AUTO_PAD], maxZoom: AUTO_MAX_Z, animate: true, duration: 0.8 });
   }
-  /* v76f: ONE car marker, painted at 60 fps (requestAnimationFrame). Between fixes (~1 s apart) it keeps rolling along
-     the heading at the current speed for up to 2 s (dead reckoning), easing toward each new fix; turns take the short way. */
+  /* v76f: ONE car marker, painted at 60 fps (requestAnimationFrame); turns take the short way.
+     v2.0m-eh (Matthew 12/14: the car pulsed - moved, stopped, then jumped): the phone sends a point every 2-10 s, not every 1-2 s.
+     The car is now drawn one point behind and slides at a steady pace from where it is drawn to the newest point over the real time
+     between the last two points (their own timestamps; arrival time when a point has none), so it is still moving when the next
+     point comes in. An older point that arrives late is ignored (never backward). Over 30 s between points, or over a mile: snap. */
   var ARROW = '<svg id="fl-arrow" width="44" height="44" viewBox="0 0 44 44" style="transform:rotate(0deg)"><circle cx="22" cy="22" r="20" fill="#0b3d23" stroke="#fff" stroke-width="3"/><path d="M22 7 L33 33 L22 27 L11 33 Z" fill="#bef1c6" stroke="#fff" stroke-width="1.5"/></svg>';
-  var DR_MS = 2000;
-  function carMove(car) {
+  var GLIDE_MIN_MS = 500, GLIDE_MAX_MS = 15000, GLIDE_SNAP_MS = 30000, GLIDE_SNAP_MI = 1;
+  function keptDrop(K, slot) { if (K[slot]) { try { S.layers.removeLayer(K[slot]); } catch (e) {} K[slot] = null; } }
+  function carMove(car, at) {
     var L = window.L;
-    if (!car) { if (S.car) { try { S.car.remove(); } catch (e) {} S.car = null; } S.fix = null; return; }
-    if (!S.fix || S.fix.p[0] !== car[0] || S.fix.p[1] !== car[1]) S.fix = { p: car, t: Date.now() };
+    if (!car) { if (S.car) { try { S.car.remove(); } catch (e) {} S.car = null; } S.fix = null; S.seg = null; S.carAt = null; return; }
+    var now = Date.now(), ts = at || now;
+    if (!S.fix) { S.fix = { p: car, at: ts, t: now }; S.seg = null; S.carAt = car; }
+    else if (S.fix.p[0] !== car[0] || S.fix.p[1] !== car[1]) {
+      if (at && S.fix.at && at <= S.fix.at) { /* late, older point: ignore */ }
+      else {
+        var from = S.carAt || S.fix.p, gap = ts - S.fix.at;
+        if (!(gap > 0) || gap > GLIDE_SNAP_MS || hav(from, car) > GLIDE_SNAP_MI) { S.seg = null; S.carAt = car; }
+        else S.seg = { a: from, b: car, t0: now, dur: Math.max(GLIDE_MIN_MS, Math.min(GLIDE_MAX_MS, gap)) };
+        S.fix = { p: car, at: ts, t: now };
+      }
+    }
     if (!S.car) {
-      S.car = L.marker(car, { icon: L.divIcon({ className: "fl-carico", iconSize: [44, 44], iconAnchor: [22, 22], html: ARROW }), keyboard: false, zIndexOffset: 1000 }).bindTooltip("Your PCS car").addTo(S.map);
-      S.carAt = car; S.carDeg = S.brg !== null ? S.brg : 0; carPaint(car, S.carDeg);
+      S.car = L.marker(S.carAt || car, { icon: L.divIcon({ className: "fl-carico", iconSize: [44, 44], iconAnchor: [22, 22], html: ARROW }), keyboard: false, zIndexOffset: 1000 }).bindTooltip("Your PCS car").addTo(S.map);
+      S.carDeg = S.brg !== null ? S.brg : 0; carPaint(S.carAt || car, S.carDeg);
     }
     if (!S.loop) { S.loop = 1; S.gen = (S.gen || 0) + 1; S.lastFrame = Date.now(); var g = S.gen; (window.requestAnimationFrame || function (f) { return setTimeout(f, 16); })(function () { frame(g); }); } /* v2.0k r2: one generation per loop */
   }
-  function ahead(p, deg, mi) { /* point mi miles from p along deg (flat-earth, fine for a few metres) */
-    var r = Math.PI / 180, dLat = (mi / 69.0) * Math.cos(deg * r), dLng = (mi / (69.0 * Math.cos(p[0] * r))) * Math.sin(deg * r);
-    return [p[0] + dLat, p[1] + dLng];
-  }
-  function target(now) {
+  function target(now) { /* where the car is drawn at time now: along the current slide, at a steady pace */
     if (!S.fix) return null;
-    var dt = Math.min(DR_MS, Math.max(0, now - S.fix.t)), mph = S.spdLive && S.mph !== null ? S.mph : 0;
-    return mph >= 2 && S.brg !== null ? ahead(S.fix.p, S.brg, mph * dt / 3600000) : S.fix.p;
+    var g = S.seg; if (!g) return S.fix.p;
+    var u = Math.max(0, Math.min(1, (now - g.t0) / g.dur));
+    if (u >= 1) { S.seg = null; return g.b; }
+    return [g.a[0] + (g.b[0] - g.a[0]) * u, g.a[1] + (g.b[1] - g.a[1]) * u];
   }
   function frame(g) {
     if (g !== S.gen) return; /* v2.0k r2 (Harry): a stale loop from before a re-init exits */
     if (!S.car || S.ended) { S.loop = 0; return; }
     var now = Date.now(), dt = Math.min(200, now - (S.lastFrame || now)); S.lastFrame = now;
-    var k = 1 - Math.exp(-dt / 250), tg = target(now), at = S.carAt || tg;
-    if (tg) {
-      if (hav(at, tg) > 0.3) at = tg; /* big jump (GPS reset / page woke up): snap */
-      else at = [at[0] + (tg[0] - at[0]) * k, at[1] + (tg[1] - at[1]) * k];
-    }
-    if (S.brg !== null) { var dd = ((S.brg - S.carDeg + 540) % 360) - 180; S.carDeg = Math.abs(dd) < 0.5 ? S.brg : (S.carDeg + dd * k + 360) % 360; }
+    var k = 1 - Math.exp(-dt / 250), tg = target(now), at = tg || S.carAt; /* v2.0m-eh: the slide itself is the smoothing */
+    if (S.brg !== null) { var kd = 1 - Math.exp(-dt / 400), dd = ((S.brg - S.carDeg + 540) % 360) - 180; S.carDeg = Math.abs(dd) < 0.5 ? S.brg : (S.carDeg + dd * kd + 360) % 360; } /* heading eases, short way */
     S.carAt = at; carPaint(at, S.carDeg);
     if (S.spdLive && !S.paused && S.mph !== null) { /* speed number glides too */
       S.mphShown = S.mphShown == null ? S.mph : S.mphShown + (S.mph - S.mphShown) * k;

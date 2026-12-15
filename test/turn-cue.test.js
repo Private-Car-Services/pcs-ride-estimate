@@ -76,7 +76,47 @@ test("maneuver modifier picks the arrow, and Google text is the fallback", funct
     ["", "", "Make a U-turn on Bayou Turnpike", "uturn"],
     ["", "", "Make a U turn onto Smith Street", "uturn"],
     ["", "", "U TURN at the light", "uturn"],
-    ["", "", "u turn", "uturn"]
+    ["", "", "u turn", "uturn"],
+    ["merge", "slight right", "Merge onto I-69/US-59 N", "slight-right"],
+    ["off ramp", "slight right", "Take exit 134 to merge onto I-610 W", "slight-right"],
+    ["exit", "slight right", "Take exit 134 to merge onto I-610 W", "slight-right"],
+    ["off ramp", "slight left", "Take exit 134 to merge onto I-610 W", "slight-left"],
+    ["", "", "Take exit 134 on the right to merge onto I-610 W", "slight-right"],
+    ["", "", "Take exit 134 on the left to merge onto I-610 W", "slight-left"],
+    ["", "", "Take exit 134 to merge onto I-610 W", "straight"],
+    ["merge", "slight left", "Merge onto I-69/US-59 N", "slight-left"],
+    ["merge", "right", "Merge onto I-45 N", "right"],
+    ["off ramp", "slight left", "Take the exit on the left", "slight-left"],
+    ["off ramp", "slight right", "Take the exit onto Westpark Dr", "slight-right"],
+    ["off ramp", "left", "Take the exit on the left", "left"],
+    ["off ramp", "right", "Take the exit on the right", "right"],
+    ["on ramp", "slight right", "Take the ramp onto I-10 W", "slight-right"],
+    ["on ramp", "slight left", "Take the ramp onto I-10 E", "slight-left"],
+    ["on ramp", "right", "Take the ramp on the right", "right"],
+    ["on ramp", "left", "Take the ramp on the left", "left"],
+    ["ramp-right", "", "Take the ramp", "right"],
+    ["ramp_left", "", "Take the ramp", "left"],
+    ["RAMP_LEFT", "", "Take the ramp", "left"],
+    ["fork", "slight left", "Keep left at the fork", "slight-left"],
+    ["fork", "slight right", "Keep right at the fork", "slight-right"],
+    ["KEEP_LEFT", "", "Keep left", "left"],
+    ["fork", "left", "Keep left at the fork", "left"],
+    ["turn", "right", "Turn right onto Main St", "right"],
+    ["", "", "Take the exit on the right", "slight-right"],
+    ["", "", "Take the exit on the left onto Westpark Dr", "slight-left"],
+    ["", "", "Take exit 23B on the right toward Galleria", "slight-right"],
+    ["", "", "Take exit 23B on the left toward Galleria", "slight-left"],
+    ["", "", "Take the ramp on the right", "slight-right"],
+    ["", "", "Take the ramp on the left to I-10 W", "slight-left"],
+    ["", "", "Keep left to continue on I-45 N", "slight-left"],
+    ["", "", "Keep right to continue on I-45 N", "slight-right"],
+    ["", "", "Keep left at the fork, follow signs for I-10 W", "slight-left"],
+    ["", "", "Use the right 2 lanes to take exit 3A on the left", "slight-left"],
+    ["", "", "Use the right lane to merge onto I-10", "straight"],
+    ["", "", "Merge onto I-69/US-59 N", "straight"],
+    ["", "", "Turn left onto Exit Road", "left"],
+    ["", "", "Turn right onto Ramp Rd", "right"],
+    ["", "", "Continue straight onto Main St", "straight"]
   ];
   rows.forEach(function (row) {
     assert.equal(cue.kind(row[0], row[1], row[2]), row[3], row[2]);
@@ -535,4 +575,58 @@ test("ride-map Full screen sits beside zoom, and U turn is a U-turn", async func
     chrome.kill("SIGKILL");
     server.kill("SIGKILL");
   }
+});
+
+/* v2.0m-eh (Matthew 12/14): exits, ramps, forks and merges never show a straight arrow when the road leaves to a side. */
+test("merge + slight right shows the slight-right arrow (Matthew's iPad: 0.7 miles Merge onto I-69/US-59 N)", function () {
+  assert.equal(cue.kind("merge", "slight right", "Merge onto I-69/US-59 N"), "slight-right");
+  assert.ok(/data-turn="slight-right"/.test(cue.html(cue.kind("merge", "slight right", "Merge onto I-69/US-59 N"), 0.7)));
+  assert.ok(/0\.7 miles/.test(cue.html("slight-right", 0.7)));
+});
+
+test("Google gives no side for a merge or exit: the arrow follows the bend of the route line", function () {
+  const mile = 1 / 69.172, cos = Math.cos(29.76 * Math.PI / 180);
+  function build(deg, sign) { /* north for 0.4 mi, then heads off deg degrees to the right (sign 1) or left (-1) for 0.4 mi */
+    const line = [], a = deg * Math.PI / 180;
+    let i, lat = 29.76, lng = -95.37;
+    for (i = 0; i <= 40; i += 1) line.push([29.76 + i * 0.01 * mile, -95.37]);
+    lat = line[40][0];
+    for (i = 1; i <= 40; i += 1) line.push([lat + Math.cos(a) * i * 0.01 * mile, lng + sign * Math.sin(a) * i * 0.01 * mile / cos]);
+    return { line: line, lat: line[40][0], lng: line[40][1] };
+  }
+  const R = build(20, 1), L = build(20, -1), S = build(0, 1), B = build(90, 1);
+  assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N", R), "slight-right");
+  assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N", L), "slight-left");
+  assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N", S), "straight");
+  assert.equal(cue.kind("merge", "", "Merge onto I-69/US-59 N", R), "slight-right");
+  assert.equal(cue.kind("", "", "Take exit 23B toward Galleria", R), "slight-right");
+  assert.equal(cue.kind("", "", "Take exit 23B toward Galleria", L), "slight-left");
+  assert.equal(cue.kind("", "", "Exit onto I-610 N", L), "slight-left");
+  assert.equal(cue.kind("", "", "Take exit 134 to merge onto I-610 W", R), "slight-right");
+  assert.equal(cue.kind("off ramp", "", "Take exit 134 to merge onto I-610 W", R), "slight-right");
+  assert.equal(cue.kind("", "", "Take exit 134 to merge onto I-610 W", L), "slight-left");
+  assert.equal(cue.kind("", "", "Take the ramp to I-10 W", R), "slight-right");
+  assert.equal(cue.kind("fork", "", "Follow signs for I-10 W", L), "slight-left");
+  assert.equal(cue.kind("off ramp", "", "Take the exit", B), "right");
+  const bend = cue.bend(R.line, R.lat, R.lng);
+  assert.ok(bend > 15 && bend < 25, bend);
+  assert.ok(cue.bend(L.line, L.lat, L.lng) < -15);
+  /* a side in the text or modifier still wins over the line */
+  assert.equal(cue.kind("", "", "Take the exit on the left", R), "slight-left");
+  assert.equal(cue.kind("off ramp", "slight left", "Take the exit", R), "slight-left");
+  /* regressions: normal turns, straight, roundabouts and a maneuver off the line do not change */
+  assert.equal(cue.kind("turn", "right", "Turn right onto Main St", L), "right");
+  assert.equal(cue.kind("", "", "Turn left onto McKinney St", R), "left");
+  assert.equal(cue.kind("", "", "Continue onto Bagby Street", R), "straight");
+  assert.equal(cue.kind("turn", "straight", "Continue straight", R), "straight");
+  assert.equal(cue.kind("roundabout", "", "At the roundabout, take exit 2 onto Main", R), "straight");
+  assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N", { line: R.line, lat: 30.5, lng: -94 }), "straight");
+  assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N"), "straight");
+});
+
+test("version bumped to v2.0m-eh in version.js and every page that loads a changed file", function () {
+  const r = function (p) { return fs.readFileSync(path.join(__dirname, "..", p), "utf8"); };
+  assert.ok(/APP_VERSION = "v2\.0m-eh"/.test(r("app/version.js")));
+  ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = r(p); assert.ok(/version\.js\?v=2\.0m-eh/.test(h) && /app\.js\?v=2\.0m-eh/.test(h), p); });
+  assert.ok(/version\.js\?v=2\.0m-eh/.test(r("god/index.html")));
 });
