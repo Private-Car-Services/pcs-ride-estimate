@@ -255,7 +255,7 @@
   }
   function kpShow(el) { if (!el || (!kpOn() && !kpHold(el))) return; var ov = document.getElementById("gl-screen"); if (!ov) return; var d = kpBuild(); if (d.parentNode !== ov) ov.appendChild(d);
     if (kpCur && kpCur !== el) kpCur.dispatchEvent(new Event("change", { bubbles: true }));
-    if (kpCur !== el) el.__regFresh = true; kpCur = el; d.classList.toggle("whole", el.getAttribute("data-kp") === "w"); d.classList.toggle("hold", kpHold(el)); d.style.display = "block"; ov.classList.add("kp-open");
+    if (kpCur !== el) el.__regFresh = true; kpCur = el; try { [].forEach.call(document.querySelectorAll("input[data-pcs-kp-cur]"), function (x) { if (x !== el) x.removeAttribute("data-pcs-kp-cur"); }); el.setAttribute("data-pcs-kp-cur", "1"); } catch (eK) {} /* v2.0m-ei FIX 5: the drawn caret follows the box the pad fills */ d.classList.toggle("whole", el.getAttribute("data-kp") === "w"); d.classList.toggle("hold", kpHold(el)); d.style.display = "block"; ov.classList.add("kp-open");
     var lb = document.getElementById("gl-kp-lbl"); if (lb) lb.textContent = el.getAttribute("aria-label") || el.getAttribute("placeholder") || "";
     kpReleaseFocus(el);
     var m = document.getElementById("gl-app"); if (m) m.style.paddingBottom = (d.offsetHeight + 40) + "px";
@@ -265,7 +265,7 @@
   var kpShutAt = 0;
   function kpGhost() { return kpShutAt && Date.now() - kpShutAt < 700; }
   function kpClose(keep) { kpShutAt = Date.now(); if (kpEl) kpEl.style.display = "none"; var ov = document.getElementById("gl-screen"); if (ov) ov.classList.remove("kp-open"); var m = document.getElementById("gl-app"); if (m) m.style.paddingBottom = "";
-    if (kpCur && kpCur !== keep) { try { kpCur.blur(); } catch (e) {} } kpCur = null; }
+    if (kpCur && kpCur !== keep) { try { kpCur.blur(); } catch (e) {} } kpCur = null;  try { [].forEach.call(document.querySelectorAll("input[data-pcs-kp-cur]"), function (x) { x.removeAttribute("data-pcs-kp-cur"); }); } catch (eK) {} } /* v2.0m-ei FIX 5 */
   function kpWire(ov) { kpEl = null; kpCur = null;
     ov.addEventListener("focusin", function (e) { var t = e.target; if (kpGhost()) return; if (t && t.getAttribute && t.getAttribute("data-kp")) { kpShow(t); return; } if (kpTexting(t)) kpClose(t); });
     ov.addEventListener("touchstart", function (e) { var t = e.target; if (!t || !t.getAttribute || !kpHold(t)) return; if (e.cancelable !== false && e.preventDefault) e.preventDefault(); kpShow(t); }, { capture: true, passive: false });
@@ -308,13 +308,31 @@
       }).then(function () { return pinArm(p1); }).then(start).catch(function (er) { err.textContent = "Setup failed: " + er.message; });
     };
   }
+  /* v2.0m-ei: the password exactly as given first. Only if that is wrong: the same text without spaces at the start / end, and in the standard
+     Unicode form (a saved / autofilled copy can carry a trailing space or a different apostrophe encoding). Each try must still open the ledger. */
+  function glOpenAny(v, pw) {
+    var tries = [pw], add = function (x) { if (x && tries.indexOf(x) < 0) tries.push(x); };
+    add(String(pw).trim()); try { add(String(pw).normalize("NFC")); add(String(pw).normalize("NFC").trim()); } catch (e) {}
+    var i = 0;
+    function next() { var p = tries[i++]; return openWithPassword(v, p).then(function (r) { if (r && p !== pw) r.pw = p; return r; }, function (er) { if (er && er.name === "OperationError" && i < tries.length) return next(); throw er; }); }
+    return next();
+  }
   function pwScreen(msg) {
-    var err = shell('<form id="gl-f-unlock"><p class="fine">Password needed once a day (resets at 4 AM).</p><p><input type="password" id="gl-pw" name="gl-ledger-unlock" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" readonly placeholder="Ledger password" style="width:100%" autofocus></p><button class="btn" type="submit">Unlock</button></form>', msg);
+    /* v2.0m-ei (Matthew 12/16): his saved (autofilled) password failed every morning while the same password typed by hand worked. v2.0m-gl
+       had turned this box into a "one-time code" box with no username, read-only until touched, so iOS could not match the saved Goal password
+       to it: Safari offered a code or another saved PCS password (God mode, same site) instead. Now it is a normal sign-in pair: a fixed username
+       "Monthly Goal ledger" (autocomplete=username) + the password box (autocomplete=current-password), so Safari saves and fills the Goal
+       password under its own name, and the box reads what is really in it when Unlock / Go is pressed. The same password is still required. */
+    var err = shell('<form id="gl-f-unlock" action="#" autocomplete="on"><p class="fine">Password needed once a day (resets at 4 AM).</p>' +
+      '<input type="text" id="gl-user" name="username" autocomplete="username" value="Monthly Goal ledger" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">' +
+      '<p><input type="password" id="gl-pw" name="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Ledger password" style="width:100%" autofocus></p><button class="btn" type="submit">Unlock</button></form>', msg);
     lockWire(document.getElementById("gl-f-unlock"), document.getElementById("gl-pw"));
     document.getElementById("gl-f-unlock").onsubmit = function (e) { e.preventDefault(); if (lockBusy) return; var pwIn = val("gl-pw"); /* v2.0m-de: keep the password as it was when Unlock was pressed */
+      if (!pwIn && !e.__glRetry) { /* v2.0m-ei: iOS can commit an autofilled value a moment after Go / Unlock: look once more */
+        var fm = this; setTimeout(function () { if (lockBusy) return; var ev = new Event("submit", { cancelable: true }); ev.__glRetry = true; if (fm.onsubmit) fm.onsubmit(ev); }, 150); return; }
       if (!pwIn) { err.textContent = "Type your password."; return; } lockBusy = true; err.textContent = "Unlocking\u2026";
       var opened = false;
-      kvGet("vault").then(function (v) { SY.pw = pwIn; return openWithPassword(v, pwIn); }).then(function (r) { opened = true; dek = r.key; D = r.d; return D.pin ? pinArm(D.pin).catch(function () { return null; }) : null; }) /* v2.0m-de: the PIN copy is only a convenience; if saving it fails the password still opened the ledger */
+      kvGet("vault").then(function (v) { SY.pw = pwIn; return glOpenAny(v, pwIn); }).then(function (r) { if (r.pw) { pwIn = r.pw; SY.pw = r.pw; } return r; }).then(function (r) { opened = true; dek = r.key; D = r.d; return D.pin ? pinArm(D.pin).catch(function () { return null; }) : null; }) /* v2.0m-de: the PIN copy is only a convenience; if saving it fails the password still opened the ledger */
         .then(start).catch(function (er) { lockBusy = false;
           if (opened) { SY.pw = pwIn; try { paint(); } catch (e2) {} if (app && document.getElementById("gl-top")) return; err.textContent = "Could not open the ledger. Try again."; return; } /* v2.0m-de: the password was right; a later step failed */
           if (!(er && er.name === "OperationError")) { err.textContent = "Could not read the ledger on this device. Try again."; return; }

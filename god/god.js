@@ -5420,7 +5420,9 @@
     var a = document.activeElement;
     if (a && box.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && !/^hos-/.test(a.id || "")) return; /* v2.0m-eg: a focused box (override reason etc.) is never wiped by the 5 s repaint */
     if (a && /^hos-/.test(a.id || "")) { var al = document.getElementById("hos-alerts-wrap"); if (al) al.innerHTML = hosAlertsHtml(); return; } /* don't wipe typing */
-    box.innerHTML = '<div id="hos-alerts-wrap">' + hosAlertsHtml() + "</div>" + '<div id="hos-ovr-wrap">' + hosOvrFormHtml() + "</div>" + hosPanelHtml();
+    var hh = '<div id="hos-alerts-wrap">' + hosAlertsHtml() + "</div>" + '<div id="hos-ovr-wrap">' + hosOvrFormHtml() + "</div>" + hosPanelHtml();
+    if (godSameHtml(box, hh)) return; /* v2.0m-ei: the 5 s repaint only writes when the hours panel changed */
+    box.innerHTML = hh; godMark(box, hh);
   }
   document.addEventListener("toggle", function (e) { if (e.target && e.target.id === "hos-config") state.hosOpen = e.target.open; }, true);
   document.addEventListener("input", function (e) {
@@ -6386,13 +6388,19 @@
     if (!state.listsDirty || !e.target || !e.target.closest || !e.target.closest("#drivers-list,#rides-list")) return;
     setTimeout(function () { if (state.listsDirty) renderBoardListsPoll(); }, 400);
   });
+  /* v2.0m-ei (Matthew 12/16, slow taps): a list is only rewritten when its new HTML differs from what it shows, or something on it changed
+     since it was drawn (a MutationObserver marks it). Unchanged lists keep their nodes and listeners, so a 5 / 15 s poll no longer rebuilds them. */
+  function godMark(el, html) { if (!el || typeof MutationObserver === "undefined") return; var m = el.__pcsSame; if (!m) { m = el.__pcsSame = { html: null, dirty: true, obs: null }; m.obs = new MutationObserver(function () { m.dirty = true; }); m.obs.observe(el, { childList: true, subtree: true, attributes: true, characterData: true }); } m.obs.takeRecords(); m.html = html; m.dirty = false; }
+  function godSameHtml(el, html) { var m = el && el.__pcsSame; if (!m) return false; if (m.obs.takeRecords().length) m.dirty = true; return !m.dirty && m.html === html; }
   function renderBoardLists() {
     if (window.pcsTap) { if (window.pcsTap.busy()) { window.pcsTap.later(renderBoardLists); return; } window.pcsTap.drop(renderBoardLists); } /* v2.0m-eg: never redraw under a finger */
     var d = document.getElementById("drivers-list");
     var r = document.getElementById("rides-list");
     var b = document.getElementById("day-board");
-    if (d) d.innerHTML = driversPanelHtml();
-    if (r) r.innerHTML = ridesPanelHtml();
+    var dHtml = d ? driversPanelHtml() : "", dNew = !!d && !godSameHtml(d, dHtml); /* v2.0m-ei */
+    if (dNew) { d.innerHTML = dHtml; godMark(d, dHtml); }
+    var rHtml = r ? ridesPanelHtml() : "";
+    if (r && !godSameHtml(r, rHtml)) { r.innerHTML = rHtml; godMark(r, rHtml); }
     var pl = document.getElementById("payments-list");
     syncPayHead(); /* v75m */
     if (pl) {
@@ -6407,15 +6415,19 @@
     var dbFresh = false;
     if (b && (godFocusIn(b) || (state.dbHoldUntil || 0) > Date.now())) state.dbDirty = true; /* v73: never rebuild under an open picker / typed box */
     else if (b) {
+      var dbHtml = dayBoardHtml();
+      if (godSameHtml(b, dbHtml)) state.dbDirty = false; /* v2.0m-ei: same board and nothing changed on it: keep it */
+      else {
       var wrap = document.createElement("div");
-      wrap.innerHTML = dayBoardHtml();
+      wrap.innerHTML = dbHtml;
       var next = wrap.firstChild;
-      if (next) { b.replaceWith(next); dbFresh = true; state.dbDirty = false; }
+      if (next) { b.replaceWith(next); dbFresh = true; state.dbDirty = false; godMark(next, dbHtml); }
+      }
     }
     try { discReqSync(); } catch (eDisc) {}
     refreshDailyMiles(); /* v71m */
     mountAddRide(); /* v72d */
-    bindDriverActions();
+    if (dNew) bindDriverActions(); /* v2.0m-ei: a kept drivers list keeps its listeners (no double binding) */
     bindBookingActions();
     bindPaymentActions();
     bindSafetyActions();
@@ -7217,6 +7229,8 @@
       var seen = {};
       roots.forEach(function (root) {
         Array.prototype.forEach.call(root.querySelectorAll(sel), function (btn) {
+          if (btn.__pcsBound && btn.__pcsBound[sel]) return; /* v2.0m-ei: a button kept from the last draw already has this listener */
+          (btn.__pcsBound = btn.__pcsBound || {})[sel] = 1;
           var code = btn.getAttribute("data-ride-code") || btn.id || Math.random();
           var key = sel + "|" + code + "|" + (btn.textContent || "");
           if (seen[key]) return;
@@ -7298,7 +7312,7 @@
       });
     });
     var notifyBtn = document.getElementById("enable-booking-notify");
-    if (notifyBtn) {
+    if (notifyBtn && !notifyBtn.__pcsBound) { notifyBtn.__pcsBound = { n: 1 }; /* v2.0m-ei: once per button */
       notifyBtn.addEventListener("click", function () {
         requestDesktopNotify("PCS bookings", "Browser alerts enabled for pending bookings.");
       });

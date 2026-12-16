@@ -186,9 +186,12 @@ test("God mode: renderBoardLists, hosPaint and the poll are wired to the shield;
 });
 
 test("nothing was removed: the old redraw bodies, binders and the payments sig check are all still there", function () {
-  ["if (d) d.innerHTML = driversPanelHtml();", "if (r) r.innerHTML = ridesPanelHtml();", "bindDriverActions();", "bindBookingActions();", "bindPaymentActions();",
+  /* v2.0m-ei: the lists and the hours panel are now written only when their HTML changed (same bodies, behind a "same as shown" check) */
+  [["if (d) d.innerHTML = driversPanelHtml();", "var dHtml = d ? driversPanelHtml() : \"\"", "if (dNew) { d.innerHTML = dHtml;"], ["if (r) r.innerHTML = ridesPanelHtml();", "var rHtml = r ? ridesPanelHtml() : \"\"", "r.innerHTML = rHtml;"], "bindDriverActions();", "bindBookingActions();", "bindPaymentActions();",
     "bindSafetyActions();", "bindLocateActions();", "bindOwnerRideActions();", "setFocusBar();", "pl.removeAttribute(\"data-bound\");",
-    "box.innerHTML = '<div id=\"hos-alerts-wrap\">'"].forEach(function (s) { assert.ok(GOD.indexOf(s) >= 0, s); });
+    ["box.innerHTML = '<div id=\"hos-alerts-wrap\">'", "var hh = '<div id=\"hos-alerts-wrap\">'", "box.innerHTML = hh;"]].forEach(function (s) {
+    if (Array.isArray(s)) { assert.ok(GOD.indexOf(s[0]) >= 0 || (GOD.indexOf(s[1]) >= 0 && GOD.indexOf(s[2]) >= 0), s[0]); return; }
+    assert.ok(GOD.indexOf(s) >= 0, s); });
   assert.ok(/if \(a && \/\^hos-\/\.test\(a\.id \|\| ""\)\) \{ var al = document\.getElementById\("hos-alerts-wrap"\)/.test(GOD));
 });
 

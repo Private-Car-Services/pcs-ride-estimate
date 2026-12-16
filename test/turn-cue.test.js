@@ -624,9 +624,9 @@ test("Google gives no side for a merge or exit: the arrow follows the bend of th
   assert.equal(cue.kind("", "", "Merge onto I-69/US-59 N"), "straight");
 });
 
-test("version bumped to v2.0m-eh in version.js and every page that loads a changed file", function () {
+test("version bumped to v2.0m-eh (or later) in version.js and every page that loads a changed file", function () {
   const r = function (p) { return fs.readFileSync(path.join(__dirname, "..", p), "utf8"); };
-  assert.ok(/APP_VERSION = "v2\.0m-eh"/.test(r("app/version.js")));
-  ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = r(p); assert.ok(/version\.js\?v=2\.0m-eh/.test(h) && /app\.js\?v=2\.0m-eh/.test(h), p); });
-  assert.ok(/version\.js\?v=2\.0m-eh/.test(r("god/index.html")));
+  assert.ok(/APP_VERSION = "v2\.0m-e[h-z]"/.test(r("app/version.js")));
+  ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = r(p); assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(h) && /app\.js\?v=2\.0m-e[h-z]/.test(h), p); });
+  assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(r("god/index.html")));
 });

@@ -2364,7 +2364,7 @@
       if (box.parentNode) box.parentNode.removeChild(box);
     });
   }
-  setInterval(function () { try { speedNoticeCheck(); } catch (e) {} }, 2000);
+  var speedNoticeT = setInterval(function () { try { if (speedNoticeSeen()) { clearInterval(speedNoticeT); return; } /* v2.0m-ei: seen once = never shown again, so stop checking */ speedNoticeCheck(); } catch (e) {} }, 2000);
   var BETA_ACK_KEY = "pcs-beta-ack";
   var betaAckMem = "";
   function betaAckWho() { return String(readSession() || firebaseEmail() || "rider").trim().toLowerCase(); }
@@ -4259,7 +4259,7 @@
     if (ov) return true;
     if (!washDuePopPending) return false; /* only after a real sign-in; not on reopen, Break or Offline */
     if (state.washLoginPending || state.loginGate || state.milesNeedStart || state.screen !== "home") return false;
-    var busy = ["wash-login-ask", "veh-pick", "miles-start-form", "dl-overlay", "vm-pop", "vm-gate", "login-form"];
+    var busy = ["wash-login-ask", "wash-confirm", "veh-pick", "miles-start-form", "dl-overlay", "vm-pop", "vm-gate", "login-form"];
     for (var i = 0; i < busy.length; i++) if (document.getElementById(busy[i])) return false;
     try { if (driverRideLocked() || meterActive() || driverMidRide()) return false; } catch (e) { return false; }
     var st = washStatus(), wc = washBtnColor(st);
@@ -4275,7 +4275,7 @@
     m.querySelector("#wash-due-pop-ok").addEventListener("click", function () { m.remove(); });
     return true;
   }
-  if (typeof window !== "undefined" && ROLE === "driver") washDuePopT = setInterval(function () { try { washDuePopCheck(); } catch (e) {} }, 1000);
+  if (typeof window !== "undefined" && ROLE === "driver") washDuePopT = setInterval(function () { try { if (!washDuePopPending && !document.getElementById("wash-due-pop")) return; /* v2.0m-ei: nothing to decide (one check per login) */ washDuePopCheck(); } catch (e) {} }, 1000);
   function washLoginTick() { /* true while the login car-wash question is up */
     if (!state.washLoginPending || ROLE !== "driver" || !signedIn()) return false;
     var st = washStatus();
@@ -4297,9 +4297,31 @@
     if (ROLE !== "driver" || !e || !e.target || !e.target.closest) return;
     var b = e.target.closest("#wash-done-btn"); if (!b) return;
     e.preventDefault(); e.stopPropagation();
+    washConfirmOpen(); /* v2.0m-ei: ask first; nothing is recorded or reset until Yes */
+  }
+  function washConfirmYes() { /* exactly what the button did before v2.0m-ei */
     washDoneNow("button");
     var l = document.getElementById("wash-left"); if (l) l.textContent = washLeftText(washStatus());
     try { qRepaintAvail(); } catch (e2) {}
+  }
+  /* v2.0m-ei (Matthew 12/16): "create a secondary pop-up window for car wash complete and the question should be 'Did you complete a car wash?'
+     And then underneath it, yes or no, and the pop up tab should be yellow with white lettering." Yes = the old button action (records the
+     wash once); No = closes, nothing changes. A tap outside does nothing; a second tap of a double tap (within 0.5 s of opening) never counts as Yes. */
+  var WASH_CONFIRM_ARM_MS = 500;
+  function washConfirmOpen() {
+    if (typeof document === "undefined" || document.getElementById("wash-confirm")) return;
+    var opened = Date.now(), done = false;
+    var m = document.createElement("div"); m.id = "wash-confirm"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-labelledby", "wash-confirm-q");
+    m.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:20px";
+    var bt = "flex:1;margin:0;min-height:52px;border-radius:12px;border:2px solid #fff;background:#a16207;color:#fff;font:800 19px system-ui,-apple-system,sans-serif;text-shadow:0 1px 2px rgba(0,0,0,.35)";
+    m.innerHTML = '<div id="wash-confirm-box" style="background:#eab308;color:#fff;border-radius:14px;padding:22px 18px 18px;max-width:360px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.45)">' +
+      '<p id="wash-confirm-q" style="margin:0 0 18px;color:#fff;font:800 21px/1.3 system-ui,-apple-system,sans-serif;text-shadow:0 1px 2px rgba(0,0,0,.4)">Did you complete a car wash?</p>' +
+      '<div style="display:flex;gap:12px"><button type="button" id="wash-confirm-yes" style="' + bt + '">Yes</button><button type="button" id="wash-confirm-no" style="' + bt + '">No</button></div></div>';
+    document.body.appendChild(m);
+    m.querySelector("#wash-confirm-no").addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); if (done) return; done = true; m.remove(); });
+    m.querySelector("#wash-confirm-yes").addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation();
+      if (done || Date.now() - opened < WASH_CONFIRM_ARM_MS) return; /* the 2nd tap of a double tap is not a Yes */
+      done = true; m.remove(); washConfirmYes(); });
   }
   if (typeof document !== "undefined" && document.addEventListener && ROLE === "driver") document.addEventListener("click", washClick, true);
   /* v2.0m-da (Matthew 12/11): "if it gets down to the last hour, in the last minute, have it automatically log the driver out if the car wash is not
@@ -4345,12 +4367,16 @@
     return "";
   }
   var washExpNoHook = finishLogoutHook;
+  /* v2.0m-ei (Matthew 12/16, slow taps): coming back to the app fires visibilitychange, pageshow AND focus; each resume job now runs once
+     per return (repeats within 1.5 s are skipped) instead of 2-3 times at once right when the driver taps. */
+  function pcsOnceWithin(fn, ms) { var at = 0; return function () { var n = Date.now(); if (n - at < ms) return; at = n; return fn.apply(this, arguments); }; }
   function washExpiryStart() {
     if (washExp.started || ROLE !== "driver" || typeof document === "undefined") return;
     washExp.started = true;
     setTimeout(function () { try { washExpiryCheck("open"); } catch (e) {} }, 0);
     setInterval(function () { try { washExpiryCheck("timer"); } catch (e) {} }, 30000);
-    var resume = function () { try { if (document.visibilityState !== "hidden") washExpiryCheck("resume"); } catch (e) {} };
+    var resumeRun = pcsOnceWithin(function () { washExpiryCheck("resume"); }, 1500); /* v2.0m-ei */
+    var resume = function () { try { if (document.visibilityState !== "hidden") resumeRun(); } catch (e) {} };
     try { document.addEventListener("visibilitychange", resume); } catch (e) {}
     try { if (typeof window !== "undefined") { window.addEventListener("pageshow", resume); window.addEventListener("focus", resume); } } catch (e) {}
   }
@@ -4762,7 +4788,7 @@
     if (!syncOn() || !signedIn()) return Promise.resolve();
     try { dvirOutFlush(); } catch (e) {} /* v2.0m-ed: resend any inspection the server has not confirmed yet */
     return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
-      if (!o || typeof o !== "object") return; var h = hosReadHist(); h.dvir = o; try { localStorage.setItem(hosHistKey(), JSON.stringify(h)); } catch (e) {}
+      if (!o || typeof o !== "object") return; var h = Object.assign({}, hosReadHist()); h.dvir = o; try { localStorage.setItem(hosHistKey(), JSON.stringify(h)); } catch (e) {} /* v2.0m-ei: copy, never edit the shared parsed history */
     }).catch(function () {}).then(function () { /* v74b: midnight check flags (rides/DRVRHSLG/{id}/missedPost/{day}) */
       return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/missedPost.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
         try { localStorage.setItem(dlKey("missed"), JSON.stringify(m && typeof m === "object" ? m : {})); } catch (e) {} }).catch(function () {}); });
@@ -4847,8 +4873,22 @@
     return hosMerge(Object.keys(out).map(function (k) { return out[k]; }).filter(function (x) { return x[1] > x[0]; }));
   }
   function hosSubtract(a, b) { /* v77.24: intervals in a minus intervals in b */
-    var out = [];
-    a.forEach(function (x) { var segs = [[Number(x[0]), Number(x[1])]]; b.forEach(function (y) { var ys = Number(y[0]), ye = Number(y[1]), nx = []; segs.forEach(function (g) { if (ye <= g[0] || ys >= g[1]) nx.push(g); else { if (ys > g[0]) nx.push([g[0], ys]); if (ye < g[1]) nx.push([ye, g[1]]); } }); segs = nx; }); segs.forEach(function (g) { if (g[1] > g[0]) out.push(g); }); });
+    /* v2.0m-ei (Matthew 12/16, 5-7 s taps): same result, far less work. Months of driving minus months of breaks compared every
+       pair (millions of steps, several times per redraw). Now each driving piece only looks at the breaks that touch it (found by
+       a sorted search); a break entirely outside a piece cannot change it. Anything that is not a real number takes the original path. */
+    var out = [], bn = b.map(function (y) { return [Number(y[0]), Number(y[1])]; }), odd = bn.some(function (y) { return !isFinite(y[0]) || !isFinite(y[1]); });
+    var ord = bn.map(function (y, i) { return i; }), pm = [], m = -Infinity;
+    if (!odd) { ord.sort(function (p, q) { return bn[p][0] - bn[q][0] || p - q; }); ord.forEach(function (i, k) { m = Math.max(m, bn[i][1]); pm[k] = m; }); }
+    function cut(segs, ys, ye) { var nx = []; segs.forEach(function (g) { if (ye <= g[0] || ys >= g[1]) nx.push(g); else { if (ys > g[0]) nx.push([g[0], ys]); if (ye < g[1]) nx.push([ye, g[1]]); } }); return nx; }
+    a.forEach(function (x) { var x0 = Number(x[0]), x1 = Number(x[1]), segs = [[x0, x1]], j;
+      if (odd || !isFinite(x0) || !isFinite(x1)) { for (j = 0; j < bn.length; j++) segs = cut(segs, bn[j][0], bn[j][1]); }
+      else {
+        var lo = 0, hi = ord.length, mid; while (lo < hi) { mid = (lo + hi) >> 1; if (pm[mid] > x0) hi = mid; else lo = mid + 1; } /* first break whose running end reaches past x0 */
+        var use = []; for (j = lo; j < ord.length && bn[ord[j]][0] < x1; j++) if (bn[ord[j]][1] > x0) use.push(ord[j]);
+        use.sort(function (p, q) { return p - q; }); /* original order */
+        for (j = 0; j < use.length; j++) segs = cut(segs, bn[use[j]][0], bn[use[j]][1]);
+      }
+      segs.forEach(function (g) { if (g[1] > g[0]) out.push(g); }); });
     return out;
   }
   function hosOverlap2(a, b, from, to) { /* time inside both lists, within [from, to] */
@@ -5436,7 +5476,11 @@
   var HOS_EST_MPH = 40;
   var HOS_HEARTBEAT_GAP_MS = 30 * 60000;
   function hosHistKey() { return hosKey() + "-hist"; }
-  function hosReadHist() { try { var o = JSON.parse(localStorage.getItem(hosHistKey()) || "null"); return o && Array.isArray(o.segs) ? o : { segs: [], drv: [] }; } catch (e) { return { segs: [], drv: [] }; } }
+  /* v2.0m-ei (Matthew 12/16, 5-7 s taps): the saved HOS history is one big text (MBs on a busy driver) and every screen redraw read
+     it 10+ times, parsing all of it each time; that kept the phone busy for seconds so a tap had to wait. Parse it once and reuse the
+     same copy until the saved text changes (callers only read it). */
+  var hosHistMemo = { k: "", raw: null, o: null };
+  function hosReadHist() { try { var k = hosHistKey(), raw = localStorage.getItem(k); if (raw && hosHistMemo.o && hosHistMemo.k === k && hosHistMemo.raw === raw) return hosHistMemo.o; var o = JSON.parse(raw || "null"); if (o && Array.isArray(o.segs)) { hosHistMemo = { k: k, raw: raw, o: o }; return o; } return { segs: [], drv: [] }; } catch (e) { return { segs: [], drv: [] }; } }
   function hosHistFromRows(rows) {
     var segs = [], seen = {};
     (rows || []).forEach(function (r) {
@@ -5487,18 +5531,33 @@
     var cuts = GE.shiftCuts(rows || []); if (cuts.length) h.duty = hosSubtract(h.duty, cuts);
     return h;
   }
+  /* v2.0m-ei (Matthew 12/16, 5-7 s taps): one history pull at a time (start-up, login, the 10-min timer, shift sync and the Driver's Log
+     used to overlap and download it 2-3 times at once); a second caller shares the pull already running. */
+  var hosPullBusy = null;
   function hosPullHistory() {
+    if (hosPullBusy) return hosPullBusy;
+    var p = hosPullHistoryRun(); hosPullBusy = p;
+    var done = function () { if (hosPullBusy === p) hosPullBusy = null; };
+    p.then(done, done);
+    return p;
+  }
+  function hosPullHistoryRun() {
     if (ROLE !== "driver" || !syncOn() || !signedIn()) return Promise.resolve(false);
     var today = chicagoToday(), days = [], i;
     for (i = 14; i >= 0; i -= 1) days.push(addDaysYmd(today, -i)); /* v73: today + 14 days (Driver's Log) */
     var id = driverPresenceId();
+    /* v2.0m-ei: drive / breaks / offline (keyed by start time) and saved days / signatures (keyed by day) only for the last 16 days,
+       the same window as the duty pieces below (70 h / 8 days, Driver's Log 15 days); the inspections (dvir) stay whole because an
+       older not-safe-to-operate block must keep blocking until God mode clears it. */
+    var since = function (sub, from) { return databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/" + sub + ".json?orderBy=" + encodeURIComponent('"$key"') + "&startAt=" + encodeURIComponent('"' + from + '"'); };
+    var msFrom = String(Date.now() - 16 * 86400000), dayFrom = addDaysYmd(today, -15);
     return Promise.all(days.map(function (d) { return authFetch(milesUrl(id, d)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }).concat([
-      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/drive.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/breaks.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v72x */
-      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/offline.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v73 */
+      authFetch(since("drive", msFrom)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      authFetch(since("breaks", msFrom)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v72x */
+      authFetch(since("offline", msFrom)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v73 */
       authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/overrides.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v73 log */
-      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/days.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v73 saved days */
-      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/signs.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      authFetch(since("days", dayFrom)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }), /* v73 saved days */
+      authFetch(since("signs", dayFrom)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       /* v2.0m-bp (Matthew 11/12 9:29 PM): the recorded on-duty pieces (rides/DRVRHSLG/{id}/{start}, written by hosTick while
          Available / on a ride, never while Offline) for the last 16 days; null when the read fails */
@@ -10805,6 +10864,7 @@
   }
   if (typeof window !== "undefined") window.__pcsV7711 = { invoiceFareText: invoiceFareText, invoiceWins: invoiceWins };
 
+  var schedCalText = null, schedCalSame = false, schedVerAt = 0; /* v2.0m-ei: last calendar text, and when the two check calls last ran */
   function listScheduledRides() {
     if (!syncOn()) return Promise.resolve([]);
     return hubListFetch("PCSCALND", calendarHubUrl()).then(function (res) {
@@ -10815,6 +10875,7 @@
       }
       if (!res.ok) throw new Error("calendar");
       return res.text().then(function (text) {
+        schedCalSame = text === schedCalText; schedCalText = text; /* v2.0m-ei */
         if (!text || text === "null") return [];
         try {
           var data = JSON.parse(text);
@@ -10857,8 +10918,11 @@
       state.scheduledRides = rows || [];
       state.scheduledError = "";
       state.scheduledLoadedAt = Date.now(); /* r13c */
-      try { var meD = driverPresenceId(); verDiscFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meD && r.status !== "completed"; }).map(function (r) { return r.id; })); } catch (e) {} /* r3 D1 */
-      try { var meI = driverPresenceId(); verInvFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meI && r.status !== "completed" && r.status !== "cancelled" && r.status !== "canceled" && String(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || "").replace(/\s+/g, ""); /* v2.0m-dx: + sqInvoiceNumber */ }).map(function (r) { return r.id; })); } catch (e) {} /* read-only worker invoice; canceled rows are not copied */
+      /* v2.0m-ei (Matthew 12/16, slow taps): the 20 s calendar check made the 2 discount / invoice check calls every time; when the
+         calendar came back exactly the same they now run at most once a minute (they still run at once on any calendar change) */
+      var skipVer = schedCalSame && Date.now() - schedVerAt < 60000; if (!skipVer) schedVerAt = Date.now();
+      if (!skipVer) try { var meD = driverPresenceId(); verDiscFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meD && r.status !== "completed"; }).map(function (r) { return r.id; })); } catch (e) {} /* r3 D1 */
+      if (!skipVer) try { var meI = driverPresenceId(); verInvFetch((rows || []).filter(function (r) { return r && schedIdNorm(r.assignedDriverId) === meI && r.status !== "completed" && r.status !== "cancelled" && r.status !== "canceled" && String(r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber || "").replace(/\s+/g, ""); /* v2.0m-dx: + sqInvoiceNumber */ }).map(function (r) { return r.id; })); } catch (e) {} /* read-only worker invoice; canceled rows are not copied */
       try { /* v73: PCS (God mode) canceled a scheduled ride assigned to me -> tell the driver once */
         var me = driverPresenceId();
         (rows || []).forEach(function (r) {
@@ -12321,6 +12385,7 @@
   var FOL_FAST_MS = 1000, FOL_STILL_MS = 5000, FOL_MOVE_MI = 2 / 1609.34; /* v76f (Matthew): every fix, 1 s apart at most, 2 m+ moved, 5 s heartbeat */
   function folFastTick() {
     if (ROLE !== "driver" || fol.off || !syncOn()) return;
+    if (!fol.live || !Object.keys(fol.live).length) return; /* v2.0m-ei: no live follow link open: nothing to send */
     var h = folHere(), now = Date.now(); if (!h) return;
     Object.keys(fol.live || {}).forEach(function (t) {
       var L = fol.live[t]; if (!L || now - L.at > 15000) { delete fol.live[t]; return; }
@@ -14836,7 +14901,7 @@
       if (ride.pinHash) state.pinHash = ride.pinHash;
       /* v52: no longer pre-set state.rideStatus = "denied" here; that hid the change from ingestCustomerRide,
          so the rider screen never refreshed to "denied" (stuck on the old Cancel ride card until a reload). */
-      try { localStorage.setItem(STORE, JSON.stringify(ride)); } catch (err) {}
+      try { var rideTxt = JSON.stringify(ride); if (localStorage.getItem(STORE) !== rideTxt) localStorage.setItem(STORE, rideTxt); } catch (err) {} /* v2.0m-ei: same ride = no rewrite */
       if (!isActiveStatus(ride.status)) clearActiveMark(ride.code || code);
       ingestCustomerRide(ride);
     }).catch(function () {});
@@ -19926,7 +19991,7 @@
       try { if (window.PCSMaps && PCSMaps.resize) PCSMaps.resize(); } catch (e) {}
     }
   }
-  if (typeof window !== "undefined") { window.addEventListener("resize", function () { try { homeMapFit(); } catch (e) {} }); setInterval(function () { try { homeMapFit(); } catch (e) {} }, 1500); }
+  if (typeof window !== "undefined") { window.addEventListener("resize", function () { try { homeMapFit(); } catch (e) {} }); setInterval(function () { try { if (!document.hidden) homeMapFit(); } catch (e) {} }, 1500) /* v2.0m-ei: not while the app is in the background */; }
 
   function driverFareCard(finalLabel) {
     var est = estimate();
@@ -23578,7 +23643,8 @@
           if (!before || wasOver || !document.getElementById("miles-start-form")) render(); /* never re-render under the driver's typing */
         }
       };
-      var odoResume = function () { if (document.visibilityState !== "hidden") odoDayCheck(true); };
+      var odoResumeRun = pcsOnceWithin(function () { odoDayCheck(true); }, 1500); /* v2.0m-ei: once per return */
+      var odoResume = function () { if (document.visibilityState !== "hidden") odoResumeRun(); };
       document.addEventListener("visibilitychange", odoResume);
       window.addEventListener("pageshow", odoResume);
       window.addEventListener("focus", odoResume);
@@ -23658,16 +23724,16 @@
         markPresenceAway("closed"); /* v64: was a DELETE; the shift stays open until Log out */
       }
     });
+    var resumeGpsMiles = pcsOnceWithin(function () { nudgeGps(); refreshMilesTodayDom(); }, 1500), resumePresence = pcsOnceWithin(function () { publishDriverPresence(); }, 1500); /* v2.0m-ei: once per return (pageshow + focus + visibilitychange) */
     if (ROLE === "driver") {
       /* v64: back from Lyft / Uber / Maps: ask for a fix right away so the gap is filled in. */
       ["pageshow", "focus"].forEach(function (t) {
         window.addEventListener(t, function () {
           if (!signedIn() || document.visibilityState === "hidden") return;
-          nudgeGps();
-          refreshMilesTodayDom();
+          resumeGpsMiles();
           if (t === "pageshow") {
             presenceApp.foregroundAt = Date.now();
-            publishDriverPresence(); /* back from bfcache after a "closed" mark */
+            resumePresence(); /* back from bfcache after a "closed" mark */
           }
         });
       });
@@ -23682,13 +23748,12 @@
       }
       if (ROLE === "driver" && signedIn()) {
         presenceApp.foregroundAt = Date.now();
-        publishDriverPresence(); /* v64: appState foreground + fresh at */
+        resumePresence(); /* v64: appState foreground + fresh at */
         fgLocateNow(); /* v77.10: send the location at once, then remind */
       }
       if (ROLE === "driver" && signedIn()) {
-        nudgeGps();
+        resumeGpsMiles();
         acquireWakeLock(); /* the browser drops the lock when the app is hidden */
-        refreshMilesTodayDom();
       }
     });
     if (ROLE === "driver") {
@@ -23718,6 +23783,7 @@
 
   function syncRide() {
     if (!signedIn()) return;
+    if (ROLE === "driver" && state.screen === "home") return; /* v2.0m-ei: the 1 s check returns here anyway; no longer reads + decodes the saved ride first */
     var ride = currentRide();
     if (ROLE === "driver") {
       if (state.screen === "home") return;
