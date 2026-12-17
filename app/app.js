@@ -11680,6 +11680,13 @@
     var cut = lo.search(/\s(?:onto|toward)\s/); if (cut >= 0) lo = lo.slice(0, cut);
     return /\b(?:merge|ramp|exit|fork|keep (?:left|right))\b/.test(lo);
   }
+  function navCueIsHighwayExit(type, text) {
+    var t = String(type || "").toLowerCase(), lo = String(text || "").toLowerCase();
+    if (/roundabout|rotary/.test(t) || /roundabout|rotary/.test(lo)) return false;
+    if (/ramp|exit/.test(t)) return true;
+    var cut = lo.search(/\s(?:onto|toward)\s/); if (cut >= 0) lo = lo.slice(0, cut);
+    return /\b(?:ramp|exit)\b/.test(lo);
+  }
   function navCueExitSide(lo) { /* "on the right", "keep left", "ramp left" ...; "Use the right 2 lanes" is about lanes, not the side */
     var lane = /^use\b/.test(lo), m = /\bon the (left|right)\b/.exec(lo) || (lane ? null : /\b(left|right)\b/.exec(lo));
     return m ? "slight-" + m[1] : "";
@@ -11706,7 +11713,8 @@
     if (/\bright\b/.test(lo)) return "right";
     return "straight";
   }
-  /* How the route line bends at a maneuver point: heading over the last 0.15 mi in vs. the next 0.15 mi out. Degrees, + = right. Null if the line can't say. */
+  /* How the route line bends at a maneuver point: incoming heading vs. peak peel-off angle (and lateral shift) across 0.03-0.15 mi
+     out, so parallel frontage-road exits (e.g. I-45 -> N Fwy Service Rd) are caught before the ramp straightens back out. Degrees, + = right. */
   var navBendMemo = { line: null, len: 0, m: {} };
   function navCueBend(line, lat, lng) {
     if (!line || line.length < 3 || !isFinite(lat) || !isFinite(lng)) return null;
@@ -11726,12 +11734,27 @@
           var seg = cum[j] - cum[j - 1], f = seg > 0 ? (d - cum[j - 1]) / seg : 0;
           return { x: (line[j - 1][1] + (line[j][1] - line[j - 1][1]) * f) * cos, y: (line[j - 1][0] + (line[j][0] - line[j - 1][0]) * f) * 69.172 };
         };
-        var d0 = pj.mi, a = at(d0 - 0.15), b = at(d0), c = at(d0 + 0.15);
-        var inLen = Math.min(0.15, d0), outLen = Math.min(0.15, total - d0);
-        if (inLen >= 0.02 && outLen >= 0.02) {
-          var h1 = Math.atan2(b.x - a.x, b.y - a.y), h2 = Math.atan2(c.x - b.x, c.y - b.y), dd = (h2 - h1) * 180 / Math.PI;
-          while (dd > 180) dd -= 360; while (dd < -180) dd += 360;
-          res = dd;
+        var d0 = pj.mi, inLen = Math.min(0.10, d0), outMax = Math.min(0.15, total - d0);
+        if (inLen >= 0.02 && outMax >= 0.02) {
+          var a = at(d0 - inLen), b = at(d0), h1 = Math.atan2(b.x - a.x, b.y - a.y);
+          var ch1 = Math.cos(h1), sh1 = Math.sin(h1);
+          var spans = [0.03, 0.05, 0.08, 0.12, 0.15], bestDeg = 0, bestLat = 0, seen = false, si;
+          for (si = 0; si < spans.length; si += 1) {
+            var sp = spans[si];
+            if (sp > outMax) { if (seen) continue; sp = outMax; }
+            seen = true;
+            var c = at(d0 + sp), dx = c.x - b.x, dy = c.y - b.y;
+            if (dx * dx + dy * dy < 1e-12) continue;
+            var h2 = Math.atan2(dx, dy), dd = (h2 - h1) * 180 / Math.PI;
+            while (dd > 180) dd -= 360; while (dd < -180) dd += 360;
+            if (Math.abs(dd) > Math.abs(bestDeg)) bestDeg = dd;
+            var latOff = dx * ch1 - dy * sh1;
+            if (Math.abs(latOff) > Math.abs(bestLat)) bestLat = latOff;
+          }
+          if (Math.abs(bestDeg) < 5 && Math.abs(bestLat) >= 25 / 5280) {
+            bestDeg = (bestLat > 0 ? 1 : -1) * Math.max(Math.abs(bestDeg), 10);
+          }
+          res = bestDeg;
         }
       }
     } catch (e) { res = null; }
@@ -11749,6 +11772,7 @@
     var exitStep = t !== "arrive" && t !== "depart" && navCueIsExit(t, text);
     if (t === "arrive" || t === "depart") return navCueKindFromText(text);
     if (!m) {
+      if (/^u ?turn\b/.test(t)) return "uturn";
       var gm = /^(?:turn|ramp|fork|merge|keep|roundabout|exit)?\s*(sharp left|sharp right|slight left|slight right|uturn|u turn|left|right|straight)$/.exec(t);
       if (gm) m = gm[1].replace("u turn", "uturn");
     }
@@ -11762,6 +11786,7 @@
     if (m === "straight") return "straight";
     var k = navCueKindFromText(text, exitStep);
     if (exitStep && k === "straight" && geo) k = navCueKindFromBend(navCueBend(geo.line, +geo.lat, +geo.lng));
+    if (k === "straight" && navCueIsHighwayExit(t, text)) k = "slight-right";
     return k;
   }
   /* Miles still to drive along the route. Straight-line only when the car or the maneuver is off the line. */

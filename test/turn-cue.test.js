@@ -83,7 +83,7 @@ test("maneuver modifier picks the arrow, and Google text is the fallback", funct
     ["off ramp", "slight left", "Take exit 134 to merge onto I-610 W", "slight-left"],
     ["", "", "Take exit 134 on the right to merge onto I-610 W", "slight-right"],
     ["", "", "Take exit 134 on the left to merge onto I-610 W", "slight-left"],
-    ["", "", "Take exit 134 to merge onto I-610 W", "straight"],
+    ["", "", "Take exit 134 to merge onto I-610 W", "slight-right"],
     ["merge", "slight left", "Merge onto I-69/US-59 N", "slight-left"],
     ["merge", "right", "Merge onto I-45 N", "right"],
     ["off ramp", "slight left", "Take the exit on the left", "slight-left"],
@@ -629,4 +629,61 @@ test("version bumped to v2.0m-eh (or later) in version.js and every page that lo
   assert.ok(/APP_VERSION = "v2\.0m-e[h-z]"/.test(r("app/version.js")));
   ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = r(p); assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(h) && /app\.js\?v=2\.0m-e[h-z]/.test(h), p); });
   assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(r("god/index.html")));
+});
+
+/* v2.0m-em (Matthew 12/17): parallel frontage-road exit (I-45 Exit 87A -> N Fwy Service Rd), Google Routes maneuver strings, and right-exit default. */
+test("v2.0m-em: parallel frontage-road exit (Exit 87A), Google maneuvers, and US right-exit default", function () {
+  const mile = 1 / 69.172, cos = Math.cos(30.296 * Math.PI / 180);
+  /* Parallel frontage road: north 0.3 mi on I-45, peels off right by 45 ft over 180 ft, then runs straight north parallel to I-45 for 0.4 mi.
+     At +0.15 mi (792 ft), the old single-point chord angle was < 5 deg; short-range peel-off + lateral offset catches it cleanly. */
+  function parallelExit(sign, shiftFt, rampFt) {
+    const line = [];
+    for (let i = 0; i <= 30; i += 1) line.push([30.29 + i * 0.01 * mile, -95.465]);
+    const lat0 = line[30][0], lng0 = line[30][1];
+    const rampMi = rampFt / 5280, shiftLng = sign * (shiftFt / 5280) * mile / cos;
+    line.push([lat0 + rampMi * 0.5 * mile, lng0 + shiftLng * 0.5]);
+    line.push([lat0 + rampMi * mile, lng0 + shiftLng]);
+    for (let i = 1; i <= 40; i += 1) line.push([lat0 + (rampMi + i * 0.01) * mile, lng0 + shiftLng]);
+    return { line: line, lat: lat0, lng: lng0 };
+  }
+  const ex87R = parallelExit(1, 45, 180);
+  const ex87L = parallelExit(-1, 45, 180);
+  const gentleR = parallelExit(1, 35, 500); /* shallow ramp: max chord < 5 deg, lateral shift = 35 ft */
+  const straightLine = parallelExit(1, 0, 180);
+
+  assert.equal(cue.kind("", "", "Take exit 87A toward FM 2854/TX-105/Conroe", ex87R), "slight-right");
+  assert.ok(cue.bend(ex87R.line, ex87R.lat, ex87R.lng) > 5);
+  assert.equal(cue.kind("", "", "Take exit 87A toward FM 2854/TX-105/Conroe", ex87L), "slight-left");
+  assert.ok(cue.bend(ex87L.line, ex87L.lat, ex87L.lng) < -5);
+  assert.equal(cue.kind("", "", "Take exit 87A toward FM 2854/TX-105/Conroe", gentleR), "slight-right");
+  /* Unlabeled US freeway exit with a straight line or no geo defaults to slight-right, never straight */
+  assert.equal(cue.kind("", "", "Take exit 87A toward FM 2854/TX-105/Conroe", straightLine), "slight-right");
+  assert.equal(cue.kind("", "", "Take exit 87A toward FM 2854/TX-105/Conroe"), "slight-right");
+  assert.equal(cue.kind("off ramp", "", "Take the exit", straightLine), "slight-right");
+  /* Explicit left exit still shows left */
+  assert.equal(cue.kind("", "", "Take exit 87A on the left toward FM 2854", straightLine), "slight-left");
+  assert.equal(cue.kind("RAMP_LEFT", "", "Take exit 87A toward FM 2854", ex87R), "left");
+  /* Google Routes navigationInstruction.maneuver values */
+  assert.equal(cue.kind("RAMP_RIGHT", "", "Take exit 87A toward FM 2854/TX-105/Conroe"), "right");
+  assert.equal(cue.kind("RAMP_LEFT", "", "Take exit 87A toward FM 2854"), "left");
+  assert.equal(cue.kind("FORK_RIGHT", "", "Keep right at the fork"), "right");
+  assert.equal(cue.kind("FORK_LEFT", "", "Keep left at the fork"), "left");
+  assert.equal(cue.kind("TURN_SLIGHT_RIGHT", "", "Slight right onto N Fwy Service Rd"), "slight-right");
+  assert.equal(cue.kind("TURN_SLIGHT_LEFT", "", "Slight left onto S Terminal Rd"), "slight-left");
+  assert.equal(cue.kind("TURN_RIGHT", "", "Turn right onto FM 2854"), "right");
+  assert.equal(cue.kind("TURN_LEFT", "", "Turn left onto Main St"), "left");
+  assert.equal(cue.kind("TURN_SHARP_RIGHT", "", "Sharp right"), "sharp-right");
+  assert.equal(cue.kind("TURN_SHARP_LEFT", "", "Sharp left"), "sharp-left");
+  assert.equal(cue.kind("UTURN_LEFT", "", "Make a U-turn"), "uturn");
+  assert.equal(cue.kind("UTURN_RIGHT", "", "Make a U-turn"), "uturn");
+  assert.equal(cue.kind("ROUNDABOUT_RIGHT", "", "At the roundabout, take exit 2"), "right");
+  assert.equal(cue.kind("ROUNDABOUT_LEFT", "", "At the roundabout, take exit 2"), "left");
+  assert.equal(cue.kind("MERGE", "", "Merge onto I-45 N", ex87R), "slight-right");
+  assert.equal(cue.kind("MERGE", "", "Merge onto I-45 N", ex87L), "slight-left");
+  assert.equal(cue.kind("STRAIGHT", "", "Continue straight"), "straight");
+  assert.equal(cue.kind("NAME_CHANGE", "", "Continue onto Fairwater Pkwy Pl"), "straight");
+  /* Plain Continue straight stays straight even on a bent line */
+  assert.equal(cue.kind("", "", "Continue straight", ex87R), "straight");
+  assert.equal(cue.kind("", "", "Keep left to continue on I-45 N"), "slight-left");
+  assert.equal(cue.kind("", "", "Keep right to continue on I-45 N"), "slight-right");
 });
