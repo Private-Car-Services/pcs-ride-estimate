@@ -1,0 +1,4 @@
+<key>NSLocationWhenInUseUsageDescription</key><string>PCS uses your location to set your pickup point and show your driver arriving.</string>
+<key>NSCameraUsageDescription</key><string>PCS uses the camera only if you choose to take a profile picture for your driver to see.</string>
+<key>NSPhotoLibraryUsageDescription</key><string>PCS opens your photos only if you choose a profile picture for your driver to see.</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>

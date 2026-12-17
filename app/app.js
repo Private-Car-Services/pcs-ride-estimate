@@ -249,6 +249,11 @@
     return window.PCS_AUTH || null;
   }
 
+  /* v2.0m-ca (App Store review build): true only inside the Capacitor iOS app (app/pcs-native.js). The web keeps its text. */
+  function isNativeApp() { try { return !!(window.PCS_NATIVE && window.PCS_NATIVE.isNativeApp && window.PCS_NATIVE.isNativeApp()); } catch (e) { return false; } }
+  /* v2.0m-ca: App Review demo rider (app/pcs-demo.js). Every ride is a local test ride: never dispatched, never charged. */
+  function isDemoSession() { try { return typeof ROLE !== "undefined" && ROLE === "customer" && !!(window.PCSDemo && window.PCSDemo.isActive && window.PCSDemo.isActive()); } catch (e) { return false; } }
+
   /* v77: ride ownership + signed fare (Worker /ride/claim, /ride/fare). The rider key never leaves this phone except to the PCS Worker. */
   function v77RkKey(code) { return "pcs-rider-key-" + String(code || "").toUpperCase(); }
   function v77RiderKey(code) { try { return localStorage.getItem(v77RkKey(code)) || ""; } catch (e) { return ""; } }
@@ -340,10 +345,11 @@
   }
 
   function testModeAvailable() {
-    return isOwnerSession();
+    return isOwnerSession() || isDemoSession(); /* v2.0m-ca: demo rider = test rides only */
   }
 
   function isTestRide(ride) {
+    if (isDemoSession()) return true; /* v2.0m-ca */
     if (ride && (ride.isTest === true || ride.isTest === 1 || String(ride.isTest).toLowerCase() === "true")) return true;
     return !!state.isTest;
   }
@@ -351,6 +357,7 @@
   function testBannerHtml() {
     if (!isTestRide(state) && !(state.rideStatus && state.isTest)) return "";
     if (!state.isTest && !isTestRide(currentRide())) return "";
+    if (isDemoSession()) return '<p class="tag" id="demo-ride-banner" style="background:#0b6b3a;color:#fff;">DEMO RIDE — no driver is sent and no card is charged · PIN 0001</p>'; /* v2.0m-ca */
     return '<p class="tag" style="background:#7a1f1f;color:#fff;">TEST RIDE — practice only · no charge · PIN 0001</p>';
   }
 
@@ -1018,6 +1025,7 @@
     return qSortOffers((state.openRides || []).filter(function (r) { /* v72q: Worker-verified queue first (oldest first) */
       if (!r || !r.code) return false;
       if (r.isTest && !isOwnerSession()) return false;
+      if (r.demo) return false; /* v2.0m-ca */
       if (String(r.status || "requested") !== "requested") return false;
       return !rideDismissed(r.code);
     }));
@@ -1413,36 +1421,54 @@
     }
   }
 
-  /* ---- 5. Rider live location (only while the driver is on the way) + photo pin on the driver map ---- */
-  var riderShare = { watch: null, code: "", lastAt: 0, lastLat: null, lastLng: null, sent: false };
+  /* ---- 5. Rider live location (from booking until pickup) + live pin on the driver map ---- */
+  var RIDER_LOC_FRESH_MS = 10 * 60000;
+  var RIDER_LOC_MIN_MS = 4000;
+  var RIDER_LOC_MIN_MI = 0.0031; /* ~5 meters */
+  var RIDER_LOC_BEAT_MS = 20000;
+  var RIDER_LOC_ACTIVE = { requested: 1, pending_owner: 1, booked: 1, assigned: 1, accepted: 1, arrived: 1 };
+  var riderShare = { watch: null, code: "", lastAt: 0, lastLat: null, lastLng: null, sent: false, denied: false, deniedCode: "" };
 
-  function stopRiderShare() {
+  function stopRiderShare(keepDenied) {
+    var denied = keepDenied ? riderShare.denied : false;
+    var deniedCode = keepDenied ? riderShare.deniedCode : "";
     if (riderShare.watch != null && navigator.geolocation) {
       try { navigator.geolocation.clearWatch(riderShare.watch); } catch (e) {}
     }
     if (riderShare.sent && riderShare.code && syncOn()) {
       /* After pickup / cancel: take the rider's position back off the ride record. */
-      patchRide(riderShare.code, { riderLat: null, riderLng: null, riderLocAt: null }).catch(function () {});
+      patchRide(riderShare.code, { riderLoc: null, riderLat: null, riderLng: null, riderLocAt: null, riderLocAcc: null }).catch(function () {});
     }
-    riderShare = { watch: null, code: "", lastAt: 0, lastLat: null, lastLng: null, sent: false };
+    riderShare = { watch: null, code: "", lastAt: 0, lastLat: null, lastLng: null, sent: false, denied: denied, deniedCode: deniedCode };
   }
 
   function riderSharing() {
+    var rs = String(state.rideStatus || "").toLowerCase();
+    var deniedForRide = riderShare.denied && riderShare.deniedCode === state.code;
     return ROLE === "customer" && signedIn() && syncOn() && !!state.code &&
-      state.screen === "trip" && state.rideStatus === "accepted" && !!navigator.geolocation;
+      (state.screen === "waiting" || state.screen === "trip") && !!RIDER_LOC_ACTIVE[rs] &&
+      !deniedForRide && !!navigator.geolocation && typeof navigator.geolocation.watchPosition === "function";
+  }
+
+  function onRiderFixErr(err) {
+    if (err && err.code === 1) {
+      riderShare.denied = true;
+      riderShare.deniedCode = state.code || riderShare.code || "";
+      stopRiderShare(true);
+    }
   }
 
   function syncRiderLocationShare() {
     if (ROLE !== "customer") return;
     if (!riderSharing()) {
-      if (riderShare.watch != null || riderShare.sent) stopRiderShare();
+      if (riderShare.watch != null || riderShare.sent) stopRiderShare(riderShare.denied && riderShare.deniedCode === state.code);
       return;
     }
     if (riderShare.watch != null && riderShare.code === state.code) return;
-    stopRiderShare();
+    stopRiderShare(false);
     riderShare.code = state.code;
     try {
-      riderShare.watch = navigator.geolocation.watchPosition(onRiderFix, function () {}, {
+      riderShare.watch = navigator.geolocation.watchPosition(onRiderFix, onRiderFixErr, {
         enableHighAccuracy: true,
         maximumAge: 5000,
         timeout: 20000
@@ -1454,49 +1480,146 @@
     if (!pos || !pos.coords || !riderSharing() || riderShare.code !== state.code) return;
     var lat = +pos.coords.latitude;
     var lng = +pos.coords.longitude;
-    if (!isFinite(lat) || !isFinite(lng)) return;
+    if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) return;
     var now = Date.now();
-    if (now - riderShare.lastAt < 10000) return;
+    if (riderShare.lastAt && now - riderShare.lastAt < RIDER_LOC_MIN_MS) return;
     var moved = riderShare.lastLat == null ? 1 : haversine({ lat: riderShare.lastLat, lng: riderShare.lastLng }, { lat: lat, lng: lng });
-    if (moved < 0.006 && now - riderShare.lastAt < 30000) return;
+    if (riderShare.lastAt && moved < RIDER_LOC_MIN_MI && now - riderShare.lastAt < RIDER_LOC_BEAT_MS) return;
     riderShare.lastAt = now;
     riderShare.lastLat = lat;
     riderShare.lastLng = lng;
     riderShare.sent = true;
+    var rLat = Math.round(lat * 1e6) / 1e6;
+    var rLng = Math.round(lng * 1e6) / 1e6;
+    var acc = Math.round(Number(pos.coords.accuracy) || 0);
+    var loc = { lat: rLat, lng: rLng, acc: acc, at: now };
     patchRide(riderShare.code, {
-      riderLat: Math.round(lat * 1e6) / 1e6,
-      riderLng: Math.round(lng * 1e6) / 1e6,
+      riderLoc: loc,
+      riderLat: rLat,
+      riderLng: rLng,
       riderLocAt: now,
-      riderLocAcc: Math.round(Number(pos.coords.accuracy) || 0)
+      riderLocAcc: acc
     }).catch(function () {});
   }
 
+  function parseRiderLoc(src, now) {
+    if (!src || typeof src !== "object") return null;
+    var loc = src.riderLoc && typeof src.riderLoc === "object" ? src.riderLoc : src;
+    var lat = loc.lat != null ? +loc.lat : (src.riderLat != null ? +src.riderLat : NaN);
+    var lng = loc.lng != null ? +loc.lng : (src.riderLng != null ? +src.riderLng : NaN);
+    if (!isCoord(lat) || !isCoord(lng)) return null;
+    var at = Number(loc.at != null ? loc.at : src.riderLocAt) || 0;
+    var t = now != null ? now : Date.now();
+    if (!at || t - at >= RIDER_LOC_FRESH_MS || at - t > 5 * 60000) return null;
+    var acc = Math.round(Number(loc.acc != null ? loc.acc : src.riderLocAcc) || 0);
+    if (!isFinite(acc) || acc < 0) acc = 0;
+    return { lat: lat, lng: lng, acc: acc, at: at };
+  }
+
+  function riderLiveIcon(label) {
+    return window.L.divIcon({
+      className: "pin-icon",
+      html: '<div class="pin-rider-live"><span class="pin-label">' + esc(label || "Rider") + '</span><span class="pin-rider-dot"></span></div>',
+      iconSize: [96, 48],
+      iconAnchor: [48, 37]
+    });
+  }
+
+  function drawRiderLivePin(group, loc, label, bounds) {
+    if (!group || !loc || !window.L) return null;
+    if (loc.acc > 0 && loc.acc <= 500 && typeof window.L.circle === "function") {
+      group.addLayer(window.L.circle([loc.lat, loc.lng], {
+        radius: Math.max(10, loc.acc),
+        color: "#2563eb",
+        fillColor: "#3b82f6",
+        fillOpacity: 0.16,
+        weight: 1.5,
+        interactive: false,
+        className: "rider-live-acc"
+      }));
+    }
+    var m = window.L.marker([loc.lat, loc.lng], { icon: riderLiveIcon(label || "Rider"), zIndexOffset: 700 });
+    group.addLayer(m);
+    if (bounds) bounds.push([loc.lat, loc.lng]);
+    return m;
+  }
+
   var riderMarker = null;
+  var riderAccCircle = null;
   var nearZoomDone = "";
+
+  function clearRiderLiveLayers() {
+    if (riderMarker && liveMap) { try { liveMap.removeLayer(riderMarker); } catch (e) {} }
+    if (riderAccCircle && liveMap) { try { liveMap.removeLayer(riderAccCircle); } catch (e) {} }
+    riderMarker = null;
+    riderAccCircle = null;
+  }
+
+  function syncLiveMapRiderPin() {
+    if (ROLE !== "driver" || !liveMap || !window.L) return;
+    var rs = String(state.rideStatus || "").toLowerCase();
+    var beforePickup = rs !== "started" && rs !== "in_progress" && rs !== "completed" && rs !== "cancelled";
+    var p = beforePickup ? riderLivePoint() : null;
+    if (!p) {
+      clearRiderLiveLayers();
+      return;
+    }
+    if (riderMarker) {
+      riderMarker.setLatLng([p.lat, p.lng]);
+    } else {
+      var ic = safePhoto(state.riderPhoto) ? riderPhotoIcon() : riderLiveIcon(state.name ? String(state.name).split(" ")[0] : "Rider");
+      riderMarker = window.L.marker([p.lat, p.lng], { icon: ic, zIndexOffset: 700 }).addTo(liveMap);
+    }
+    if (p.acc > 0 && p.acc <= 500 && typeof window.L.circle === "function") {
+      if (riderAccCircle) {
+        riderAccCircle.setLatLng([p.lat, p.lng]);
+        if (typeof riderAccCircle.setRadius === "function") riderAccCircle.setRadius(Math.max(10, p.acc));
+      } else {
+        riderAccCircle = window.L.circle([p.lat, p.lng], {
+          radius: Math.max(10, p.acc),
+          color: "#2563eb",
+          fillColor: "#3b82f6",
+          fillOpacity: 0.16,
+          weight: 1.5,
+          interactive: false,
+          className: "rider-live-acc"
+        }).addTo(liveMap);
+      }
+    } else if (riderAccCircle) {
+      try { liveMap.removeLayer(riderAccCircle); } catch (e) {}
+      riderAccCircle = null;
+    }
+  }
 
   function noteRiderLive(ride) {
     if (!ride || ROLE !== "driver") return;
-    if (!isCoord(ride.riderLat) || !isCoord(ride.riderLng)) {
+    var loc = parseRiderLoc(ride, Date.now());
+    if (!loc) {
       state.riderLiveLat = null;
       state.riderLiveLng = null;
+      state.riderLiveAt = 0;
+      state.riderLiveAcc = 0;
+      syncLiveMapRiderPin();
       return;
     }
-    state.riderLiveLat = +ride.riderLat;
-    state.riderLiveLng = +ride.riderLng;
-    state.riderLiveAt = Number(ride.riderLocAt) || 0;
-    var p = riderLivePoint();
-    if (riderMarker && p) riderMarker.setLatLng([p.lat, p.lng]);
+    state.riderLiveLat = loc.lat;
+    state.riderLiveLng = loc.lng;
+    state.riderLiveAt = loc.at;
+    state.riderLiveAcc = loc.acc;
+    syncLiveMapRiderPin();
     nearPickupZoom(false);
   }
 
-  /* Rider's phone GPS if fresh (3 min) and near the pickup (0.5 mi); otherwise null (use the pickup pin). */
-  function riderLivePoint() {
-    var p = pointFrom(state.riderLiveLat, state.riderLiveLng);
-    if (!p) return null;
-    if (!(Date.now() - (Number(state.riderLiveAt) || 0) < 3 * 60000)) return null;
-    var pick = placeCoords("pickup");
-    if (pick && haversine(p, pick) > 0.5) return null;
-    return p;
+  /* Rider's phone GPS if fresh (10 min) and ride has not started; otherwise null. */
+  function riderLivePoint(now) {
+    var rs = String(state.rideStatus || "").toLowerCase();
+    if (rs === "started" || rs === "in_progress" || rs === "completed" || rs === "cancelled") return null;
+    return parseRiderLoc({
+      lat: state.riderLiveLat,
+      lng: state.riderLiveLng,
+      acc: state.riderLiveAcc,
+      at: state.riderLiveAt
+    }, now);
   }
 
   function riderPhotoIcon() {
@@ -2140,6 +2263,21 @@
     return st === "requested" || st === "pending_owner" || st === "pending-owner" || st === "accepted" || st === "started";
   }
 
+  /* v2.0m-ca: Delete account (app/pcs-account-delete.js) asks the app these, so it never deletes during a ride */
+  if (typeof window !== "undefined") window.__pcsRiderHooks = {
+    email: function () { return riderWho(); },
+    hasActiveRide: function () { return !!activeRiderRide(); },
+    isDemo: function () { return isDemoSession(); },
+    afterDelete: function () {
+      try { if (window.PCSDemo && window.PCSDemo.end) window.PCSDemo.end(); } catch (e) {}
+      writeSession(""); writeRideOwner("");
+      var a = pcsAuth(); if (a && a.signOut) a.signOut();
+      clearRideFields();
+      state.loginError = ""; state.gateStep = ""; state.screen = "home"; state.isTest = false; state.paymentSkipped = false;
+      render();
+    }
+  };
+
   function activeRiderRide() {
     if (ROLE !== "customer" || !signedIn()) return null;
     var r = currentRide();
@@ -2319,7 +2457,7 @@
   /* Small banner: title + contact line; the full Beta text is one tap away (Read more). Open/closed survives redraws. */
   var betaMoreOpen = false;
   function betaNoticeHtml() {
-    if (ROLE !== "customer") return "";
+    if (ROLE !== "customer" || isNativeApp()) return ""; /* v2.0m-ca: no Beta Mode banner in the App Store build */
     ensureBetaNoticeStyle();
     if (!betaNoticeHtml.bound) {
       betaNoticeHtml.bound = true;
@@ -2381,7 +2519,7 @@
     } catch (e) {}
   }
   function betaAckNeeded() {
-    return BETA_ACK_REQUIRED === true && ROLE === "customer" && signedIn() && !betaAcked();
+    return BETA_ACK_REQUIRED === true && ROLE === "customer" && signedIn() && !betaAcked() && !isNativeApp(); /* v2.0m-ca */
   }
   function ensureBetaAckStyle() {
     if (document.getElementById("pcs-beta-ack-style")) return;
@@ -8170,6 +8308,7 @@
     }
     carMarker = null;
     riderMarker = null;
+    riderAccCircle = null;
   }
 
   function modeSwitch(active) {
@@ -12321,7 +12460,7 @@
   var FOL_END_SHOW_MS = 30 * 60000, FOL_AFTER_RIDE_MS = 48 * 3600000, FOL_MAX_AGE_MS = 24 * 3600000, FOL_PUSH_MS = 8000, FOL_BEAT_MS = 30000, FOL_MAP_POLL_MS = 30000;
   var FOL_MINE_KEY = "pcs-follow-mine-v1", FOL_DRAFT_KEY = "pcs-follow-draft-v1";
   var FOL_STATUSES = { assigned: 1, on_way: 1, arrived: 1, picked_up: 1, completed: 1, cancelled: 1, ended: 1, stopped: 1 };
-  var fol = { live: {}, fast: {}, map: {}, mapAt: {}, mapBusy: {}, lastPush: {}, lastSig: {}, lastSt: {}, off: false, shareOf: {} };
+  var fol = { live: {}, fast: {}, map: {}, mapAt: {}, mapBusy: {}, lastPush: {}, lastSig: {}, lastSt: {}, off: false, shareOf: {}, riderLoc: {}, riderLocAt: {}, riderLocBusy: {} };
   var folRate = { avg: null, at: 0, busy: false }; /* v2.0m-bz3: precomputed driver star average from POST /driver/rating-avg; published onto the tracker copy, never raw ratings */
   function folNewToken() {
     var c = typeof window !== "undefined" && (window.crypto || window.msCrypto);
@@ -12910,7 +13049,8 @@
       folWrite(folNodeUrl(t), "PATCH", p);
     } else {
       var putAll = function () {
-        folWrite(folNodeUrl(t), "PUT", snap);
+        /* Active rides PATCH so the customer tracker's /riderLoc child is preserved; done rides PUT to wipe pos/route/riderLoc. */
+        folWrite(folNodeUrl(t), done ? "PUT" : "PATCH", snap);
         if (shareT && shareT !== t) folWrite(folNodeUrl(shareT), "PUT", folCleanShared(Object.assign({}, c, { createdAt: m && m.at }), now));
       };
       /* v2.0m-dk: a full write would bring a link someone else stopped back to life; read its status first (the ride's own final
@@ -12930,6 +13070,42 @@
       var n = Number(d && d.count) || 0, a = Number(d && d.avg);
       folRate.avg = n > 0 && isFinite(a) && a >= 1 && a <= 5 ? Math.round(a * 100) / 100 : null;
     }, function () { folRate.busy = false; folRate.at = Date.now() - 9 * 60000; });
+  }
+  function folPullRiderLoc(k, tok, st, now) {
+    if (!k || !FOL_TOKEN_RE.test(String(tok || ""))) return;
+    if (st !== "assigned" && st !== "on_way" && st !== "arrived") {
+      if (fol.riderLoc[k]) {
+        delete fol.riderLoc[k];
+        if (boardMapStillMounted()) syncDriverBoardMarkers();
+      }
+      return;
+    }
+    if (fol.riderLocBusy[k] || now - (fol.riderLocAt[k] || 0) < RIDER_LOC_MIN_MS || !syncOn() || typeof fetch !== "function") return;
+    fol.riderLocAt[k] = now;
+    fol.riderLocBusy[k] = true;
+    authFetch(databaseURL() + "/rides/" + FOL_HUB + "/" + tok + "/riderLoc.json").then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (data) {
+      fol.riderLocBusy[k] = false;
+      var loc = parseRiderLoc(data, Date.now());
+      var prev = fol.riderLoc[k] || null;
+      var changed = (!prev && !!loc) || (!!prev && !loc) || (prev && loc && (prev.lat !== loc.lat || prev.lng !== loc.lng || prev.at !== loc.at));
+      if (loc) fol.riderLoc[k] = loc; else delete fol.riderLoc[k];
+      if (String(k).indexOf("r_") === 0 && String(k).slice(2) === state.code && loc) {
+        noteRiderLive({ riderLoc: loc });
+      }
+      if (changed && boardMapStillMounted()) syncDriverBoardMarkers();
+    }, function () {
+      fol.riderLocBusy[k] = false;
+    });
+  }
+  function schedRiderLocFor(r, now) {
+    if (!r || !r.id) return null;
+    var st = String(r.status || "").toLowerCase();
+    if (st === "completed" || st === "cancelled" || st === "canceled" || st === "deleted" || st === "in_progress" || st === "started") return null;
+    var M = state.meter;
+    if (M && M.status === "running" && M.schedId === r.id) return null;
+    return parseRiderLoc(fol.riderLoc["c_" + r.id], now) || parseRiderLoc(r, now);
   }
   function folDriverTick() {
     try { invShareRefresh(); } catch (e) {}
@@ -12956,6 +13132,7 @@
         else if (mm0.teenT === tok) ctx = Object.assign({}, c, { role: "teen" });
         folPush(tok, ctx, now, "driver");
       });
+      folPullRiderLoc(c.key, t, c.status, now);
     });
     if (ROLE !== "driver") return;
     var o = folMine(), ch = false;
@@ -13157,6 +13334,7 @@
   }
   if (typeof window !== "undefined" && typeof location !== "undefined") try { var ntq = /[?&]navtest=([01])\b/.exec(location.search || ""); if (ntq) { if (ntq[1] === "1") localStorage.setItem(NAVTEST_KEY, "1"); else localStorage.removeItem(NAVTEST_KEY); } } catch (e) {} /* v75y */
   if (typeof window !== "undefined") window.__pcsSchedFull = { key: schedFullKey, on: function () { return schedFullOn(); }, set: function (v) { schedFullSet(v); }, apply: function () { schedFullApply(); } }; /* test hook */
+  if (typeof window !== "undefined") window.__pcsRiderLoc = { parse: parseRiderLoc, sharing: riderSharing, sync: syncRiderLocationShare, stop: stopRiderShare, onFix: onRiderFix, onErr: onRiderFixErr, note: noteRiderLive, point: riderLivePoint, schedFor: schedRiderLocFor, pull: folPullRiderLoc, state: function () { return riderShare; }, folLocs: function () { return fol.riderLoc; } };
   if (typeof window !== "undefined") setInterval(function () { try { if (schedNavTrip()) { schedNavPaint(); schedNavOffCheck(Date.now()); schedNavFetch(false); var bot = document.getElementById("sched-fs-bottom"); if (bot && !navTestOn()) { schedMapBillPlace(bot); schedFsMeasure(); } } } catch (e) {} }, 2000);
   /* ---------- v75y TEST FLAG ONLY (Matthew 10/16, Uber reference screenshots): every function below runs only when
      navTestOn() is true (see NAVTEST_KEY). Pickup leg: big black turn card (arrow, distance, street, "toward" the next street),
@@ -13411,6 +13589,12 @@
     }
     state.boardMarkers.addLayer(window.L.marker([+R.to.lat, +R.to.lng], { icon: pinIcon("Pickup", "pin-pickup"), zIndexOffset: 400 }));
     bounds.push([+R.to.lat, +R.to.lng]);
+    var sr = schedFind(t.id) || { id: t.id };
+    var rloc = schedRiderLocFor(sr, Date.now());
+    if (rloc) {
+      var rFirst = folFirst(folFull(sr.rider || "")) || "Rider";
+      drawRiderLivePin(state.boardMarkers, rloc, rFirst + " (live)", bounds);
+    }
   }
   function schedNavUrl(text, lat, lng) {
     var exact = isCoord(lat) && isCoord(lng);
@@ -14441,6 +14625,7 @@
           if (code === "drivers") return;
           if ((row.status || "requested") !== "requested") return;
           if (row.isTest && !isOwnerSession()) return; /* TEST rides never on other drivers\' boards */
+          if (row.demo) return; /* v2.0m-ca: App Review demo rides are never dispatched */
           if (!isCoord(row.pickupLat) || !isCoord(row.pickupLng)) return;
           var asapRow = !!(row.asap === true || String(row.asap || "").toLowerCase() === "true" ||
             String(row.when || "").toLowerCase() === "asap" || String(row.time || "").toLowerCase() === "asap");
@@ -14619,7 +14804,8 @@
     remote.requestedAt = Date.now();
     remote.createdAt = remote.requestedAt;
     remote.updatedAt = remote.requestedAt;
-    remote.isTest = !!state.isTest && testModeAvailable();
+    remote.isTest = (!!state.isTest && testModeAvailable()) || isDemoSession();
+    if (isDemoSession()) remote.demo = true; /* v2.0m-ca: App Review demo ride (local only, see app/pcs-demo.js) */
     remote.cardStatus = remote.isTest ? "test_skip" : (remote.cardStatus && remote.cardStatus !== "" ? remote.cardStatus : "none");
     qMarkRemote(remote, code); /* v72q: joined the queue -> queued + qOwnerHash (secret stays on this phone) */
     if (squareConfigured() && squareCfg().testMode) remote.squareSandbox = true; /* Square TEST MODE (?squaretest=1): flags the ride so it is easy to spot and delete */
@@ -15200,6 +15386,7 @@
         if (a && a.hasConfig && a.hasConfig()) {
           return "Accounts use Firebase Auth (email + password).";
         }
+        if (isNativeApp()) return "Log in with the email and password of your PCS account."; /* v2.0m-ca: App Store build */
         return "Temporary login: uses the account saved on this phone, or your driver roster record, until Firebase Auth keys are finished.";
       })() + "</p>" +
       '<button class="btn" type="submit">Log in</button>' +
@@ -15307,7 +15494,8 @@
 
   function logoutLine() {
     return (ROLE === "driver" ? '<button class="btn" type="button" id="pwc-open" style="min-height:52px;font-size:18px">Change password</button>' : "") + /* v77.4 */
-      '<button class="btn ghost" type="button" id="log-out">Log out</button>';
+      '<button class="btn ghost" type="button" id="log-out">Log out</button>' +
+      (ROLE === "customer" && isNativeApp() ? '<button class="btn ghost" type="button" id="delete-account" style="color:#0b6b3a">Delete account</button>' : ""); /* v2.0m-ca: Apple 5.1.1(v), app/pcs-account-delete.js; App Store app only (web unchanged) */
   }
 
   function accountNav() {
@@ -15347,7 +15535,7 @@
       "<h2>Request a ride</h2>" +
       qRiderPromptHtml() + /* v72q */
       "<p class=\"lede\">Request goes to Private Car Services for confirmation. Card charges are not taken on this screen.</p>" +
-      (testModeAvailable()
+      (testModeAvailable() && !isDemoSession()
         ? ('<div class="card" style="border:1px solid #7a1f1f;">' +
            '<label><input type="checkbox" id="test-ride-toggle"' + (state.isTest ? " checked" : "") + '> <strong>TEST MODE</strong> — practice only, PIN 0001, no charge, not shown to other drivers</label></div>')
         : "") +
@@ -15622,8 +15810,9 @@
       (started
         ? '<p class="fine">This ride has started. Only your driver can complete or end it.</p>'
         : "") +
+      (isNativeApp() ? "" : /* v2.0m-ca */
       '<p class="note">A live request would text ' + BUSINESS_PHONE + ". This button does not open Messages and does not send anything.</p>" +
-      '<button class="btn" type="button" id="preview-only">Preview only</button>'
+      '<button class="btn" type="button" id="preview-only">Preview only</button>')
     );
   }
 
@@ -15663,6 +15852,9 @@
       driverIdentityLine() +
       driverEtaLine() +
       routeLedeHtml() +
+      (live && riderSharing()
+        ? '<p class="fine" id="rider-share-note">&#128205; Sharing your location with your driver until pickup so they can find you.</p>'
+        : "") +
       testTop + (live ? riderStageNote() + riderPinBanner() : "") +
       customerMapBlock(caption, driver) +
       moneyCard() +
@@ -20214,6 +20406,7 @@
 
   function render() {
     if (window.pcsTap) { if (window.pcsTap.busy()) { window.pcsTap.later(render); return; } window.pcsTap.drop(render); } /* v2.0m-eg: a redraw never lands while a finger is down (iOS drops that tap) */
+    if (isDemoSession() && !state.isTest) { state.isTest = true; state.paymentSkipped = true; state.pin = TEST_PIN; } /* v2.0m-ca */
     setTimeout(function () { try { homeMapFit(); } catch (e) {} }, 0); /* v72t */
     setTimeout(function () { try { meterChipSync(); } catch (e) {} }, 0); /* v77.8a one ETA + SOS below it */
     try { ensureHomeStyle(); } catch (e) {}
@@ -20570,6 +20763,16 @@
             });
           }
         }
+        if (ROLE === "customer" && isNativeApp() && window.PCSDemo && window.PCSDemo.isDemoEmail(loginEmail)) { /* v2.0m-ca: App Review demo rider, App Store app only */
+          window.PCSDemo.login(loginEmail, password).then(function (d) {
+            var demoAcct = { name: (d.profile && d.profile.name) || "Reviewer", phone: (d.profile && d.profile.phone) || "", email: loginEmail, demo: true,
+              agreedAt: Date.now(), policyVersion: POLICY_VERSION, agreedVia: "demo" };
+            try { localStorage.setItem("pcs-rider-account", JSON.stringify(demoAcct)); } catch (e) {}
+            state.isTest = true; state.paymentSkipped = true; state.pin = TEST_PIN;
+            afterLocalLogin(demoAcct);
+          }).catch(function (err) { loginFail((err && err.message) || "Wrong email or password."); });
+          return;
+        }
         if (!a || !a.hasConfig || !a.hasConfig()) {
           tryLocalLogin();
           return;
@@ -20706,6 +20909,7 @@
         state.milesNeedStart = true; /* re-checked by ensureMilesDayReady() at the next login */
       }
       writeSession("");
+      if (ROLE === "customer" && window.PCSDemo && window.PCSDemo.end) window.PCSDemo.end(); /* v2.0m-ca */
       var a = pcsAuth();
       if (a && a.signOut) a.signOut();
       state.loginError = "";
@@ -23074,6 +23278,9 @@
       }
       var t = null; try { t = schedNavTrip(); } catch (e) {}
       if (t) parts.push("s", t.id, schedNavRoute && schedNavRoute.id === t.id ? "r" : "n");
+      var nowSig = Date.now();
+      (state.openRides || []).forEach(function (r) { var rl = parseRiderLoc(r, nowSig); if (rl) parts.push("or:" + r.code + ":" + rl.lat + "," + rl.lng); });
+      (state.scheduledRides || []).forEach(function (r) { var rl = schedRiderLocFor(r, nowSig); if (rl) parts.push("sr:" + r.id + ":" + rl.lat + "," + rl.lng); });
     }
     return parts.join("|");
   }
@@ -23129,8 +23336,25 @@
       });
       state.boardMarkers.addLayer(marker);
       bounds.push([+ride.pickupLat, +ride.pickupLng]);
+      var orl = parseRiderLoc(ride, Date.now());
+      if (orl) drawRiderLivePin(state.boardMarkers, orl, "Rider (live)", bounds);
     });
-    if (ROLE === "driver") { meterMapLayers(bounds); try { schedNavLayers(bounds); } catch (e) {} } /* v71 meter route; v75s scheduled ride: in-app route to the pickup */
+    if (ROLE === "driver") {
+      meterMapLayers(bounds);
+      try { schedNavLayers(bounds); } catch (e) {}
+      if (!meterOnMap()) {
+        var navT = null; try { navT = schedNavTrip(); } catch (e) {}
+        var navDrawn = !!(navT && schedNavRoute && schedNavRoute.id === navT.id);
+        var nowB = Date.now();
+        (state.scheduledRides || []).forEach(function (r) {
+          if (!r || !r.id || (navDrawn && navT.id === r.id)) return;
+          var rl = schedRiderLocFor(r, nowB);
+          if (!rl) return;
+          var rFirst = folFirst(folFull(r.rider || "")) || "Rider";
+          drawRiderLivePin(state.boardMarkers, rl, rFirst + " (live)", bounds);
+        });
+      }
+    } /* v71 meter route; v75s scheduled ride: in-app route to the pickup */
     boardSync = { map: liveMap, group: state.boardMarkers, sig: boardSyncSig(), mr: meterRoute, sr: schedNavRoute, bounds: bounds.slice(), w: liveMap.getContainer().clientWidth, h: liveMap.getContainer().clientHeight };
     navPlaceMap(bounds); /* v72u: Follow (street zoom on the driver) or Full route; never yanks the map while the driver is touching it */
     if (ROLE === "driver") try { schedFullApply(); } catch (e) {} /* v75x: Full screen map button + tap on the pickup leg */
@@ -23329,13 +23553,12 @@
       window.L.polyline(road, { color: "#1E88FF", weight: 5, opacity: 0.9 }).addTo(liveMap);
       var youLabel = state.mode === "driver" ? "Customer" : "You";
       riderMarker = null;
-      var beforePickup = ROLE === "driver" && state.rideStatus !== "started" && state.rideStatus !== "completed";
+      riderAccCircle = null;
+      var rsMap = String(state.rideStatus || "").toLowerCase();
+      var beforePickup = ROLE === "driver" && rsMap !== "started" && rsMap !== "in_progress" && rsMap !== "completed" && rsMap !== "cancelled";
       if (beforePickup && placeCoords("pickup")) {
-        /* v51: rider's photo as a round pin at their live phone location (or the pickup point). */
-        var riderAt = riderLivePoint();
-        if (riderAt) window.L.marker([route.pickup.lat, route.pickup.lng], { icon: pinIcon("Pickup", "pin-you") }).addTo(liveMap);
-        var riderPt = riderAt || route.pickup;
-        riderMarker = window.L.marker([riderPt.lat, riderPt.lng], { icon: riderPhotoIcon(), zIndexOffset: 700 }).addTo(liveMap);
+        window.L.marker([route.pickup.lat, route.pickup.lng], { icon: pinIcon("Pickup", "pin-pickup"), zIndexOffset: 400 }).addTo(liveMap);
+        syncLiveMapRiderPin();
       } else {
         window.L.marker([route.pickup.lat, route.pickup.lng], { icon: pinIcon(youLabel, "pin-you") }).addTo(liveMap);
       }
@@ -23351,6 +23574,8 @@
       }).addTo(liveMap);
       var boundPts = road.slice();
       boundPts.push([route.driver.lat, route.driver.lng]);
+      var rlBound = beforePickup ? riderLivePoint() : null;
+      if (rlBound) boundPts.push([rlBound.lat, rlBound.lng]);
       liveMap.fitBounds(window.L.latLngBounds(boundPts), { padding: [28, 28], maxZoom: 14 });
       nearPickupZoom(true);
       layer.on("tileload", function () {
@@ -23383,6 +23608,7 @@
     }
     carMarker = null;
     riderMarker = null;
+    riderAccCircle = null;
     var illus = document.getElementById("illus");
     if (illus) illus.classList.remove("is-hidden");
   }

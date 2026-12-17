@@ -1,0 +1,98 @@
+# PCS Rides iPhone app build (v2.0m-ca, STAGED Nov 17 2026). Manual trigger only (Actions tab > iOS build > Run workflow).
+# Matthew Nov 17: build with GitHub Actions (Codemagic = backup, apple-launch/codemagic.yaml); iPhone only for v1.
+# - signed = false (default): bundles the site and does an unsigned simulator build. Needs no Apple secrets.
+# - signed = true: archives + exports an App Store IPA with the App Store Connect API key and keeps it as a build
+#   artifact for 7 days. Needs repo secrets ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, APPLE_TEAM_ID (from Matthew's secure form).
+# - Upload to TestFlight is DISABLED (if: false) until Matthew says go. Nothing here sends anything to Apple.
+name: iOS build (PCS Rides)
+on:
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: "Signed App Store IPA (needs the Apple secrets)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+jobs:
+  rider:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple-launch/rider
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Bundle the rider site into www (no server.url, no analytics)
+        run: python3 ../scripts/bundle_rider.py --repo "$GITHUB_WORKSPACE" --app-dir .
+      - name: Capacitor iOS project
+        run: |
+          npm install
+          npx cap add ios
+          npx capacitor-assets generate --ios --assetPath resources
+          npx cap sync ios
+      - name: Info.plist strings
+        run: python3 ../scripts/merge_plist.py ios/App/App/Info.plist Info.plist.additions.xml
+      - name: iPhone only + release checks
+        run: python3 ../scripts/ios_release_settings.py ios/App --build-number "${{ github.run_number }}"
+      - name: Unsigned simulator build (no Apple secrets)
+        if: ${{ !inputs.signed }}
+        run: |
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Signed archive + App Store IPA (kept here, not uploaded)
+        if: ${{ inputs.signed }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
+            if [ -z "${!v:-}" ]; then echo "Missing repo secret $v (Matthew's secure form)"; exit 1; fi
+          done
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"; chmod 600 "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic "${AUTH[@]}" archive
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/ipa" "${AUTH[@]}"
+          rm -f "$KEY"
+          ls -la "$RUNNER_TEMP/ipa"
+      - name: Keep the IPA as a build artifact (7 days; not sent to Apple)
+        if: ${{ inputs.signed }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcs-rides-ipa-${{ github.run_number }}
+          path: ${{ runner.temp }}/ipa/*.ipa
+          retention-days: 7
+      # DISABLED until Matthew's go in his own words. To enable later: remove `if: ${{ false }}` (and get Harry's pass).
+      - name: Upload to TestFlight (DISABLED)
+        if: ${{ false }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP"/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"

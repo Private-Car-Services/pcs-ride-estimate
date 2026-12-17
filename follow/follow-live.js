@@ -76,6 +76,84 @@
   var PCS_PHONE = "936-261-7878", PCS_TEL = "tel:+19362617878";
   var app = document.getElementById("app");
   var S = { trk: [], mph: null, brg: null, d: null, map: null, layers: null, fitted: false, timer: 0, ended: false, misses: 0, lastKey: "" };
+  /* Passenger live GPS sharing to /rides/FLWSHARE/<token>/riderLoc while waiting for pickup (never on forwarded shared links). */
+  var RLOC_MIN_MS = 4000, RLOC_MIN_MI = 0.0031, RLOC_BEAT_MS = 20000;
+  var RLOC_ACTIVE = { assigned: 1, on_way: 1, arrived: 1 };
+  var RLOC = { watch: null, lastAt: 0, lastLat: null, lastLng: null, sent: false, denied: false, active: false };
+  function rlocUrl() { return DB + "/rides/FLWSHARE/" + token + "/riderLoc.json"; }
+  function rlocShouldShare(d) {
+    return !S.ended && !!d && typeof d === "object" && d.shared !== true &&
+      !!RLOC_ACTIVE[String(d.status || "")] && !RLOC.denied &&
+      typeof navigator !== "undefined" && !!navigator.geolocation && typeof navigator.geolocation.watchPosition === "function";
+  }
+  function paintRloc(show) {
+    var el = $("fl-rloc");
+    if (!el && show && typeof document !== "undefined" && document.createElement) {
+      var upd = $("fl-upd");
+      if (upd && upd.parentNode && typeof upd.parentNode.insertBefore === "function") {
+        el = document.createElement("p");
+        el.id = "fl-rloc";
+        el.className = "fl-rloc";
+        el.setAttribute("role", "status");
+        upd.parentNode.insertBefore(el, upd.nextSibling);
+      }
+    }
+    if (!el) return;
+    if (!show) { el.hidden = true; if (el.textContent) el.textContent = ""; return; }
+    el.hidden = false;
+    setText("fl-rloc", "\ud83d\udccd Sharing your location with your driver until pickup");
+  }
+  function rlocStop(clearRemote) {
+    if (RLOC.watch != null && typeof navigator !== "undefined" && navigator.geolocation && typeof navigator.geolocation.clearWatch === "function") {
+      try { navigator.geolocation.clearWatch(RLOC.watch); } catch (e) {}
+    }
+    var wasSent = RLOC.sent;
+    RLOC.watch = null; RLOC.active = false; RLOC.sent = false;
+    RLOC.lastAt = 0; RLOC.lastLat = null; RLOC.lastLng = null;
+    paintRloc(false);
+    if (clearRemote && wasSent && typeof fetch === "function") {
+      try { fetch(rlocUrl(), { method: "PUT", headers: { "Content-Type": "application/json" }, body: "null" }).catch(function () {}); } catch (e) {}
+    }
+  }
+  function onRlocErr(err) {
+    if (err && err.code === 1) { RLOC.denied = true; rlocStop(false); }
+  }
+  function onRlocFix(pos) {
+    if (!pos || !pos.coords || !rlocShouldShare(S.d)) return;
+    var lat = num(pos.coords.latitude), lng = num(pos.coords.longitude);
+    if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return;
+    var now = Date.now();
+    if (RLOC.lastAt && now - RLOC.lastAt < RLOC_MIN_MS) return;
+    var moved = RLOC.lastLat === null ? 1 : hav([RLOC.lastLat, RLOC.lastLng], [lat, lng]);
+    if (RLOC.lastAt && moved < RLOC_MIN_MI && now - RLOC.lastAt < RLOC_BEAT_MS) return;
+    RLOC.lastAt = now; RLOC.lastLat = lat; RLOC.lastLng = lng; RLOC.sent = true; RLOC.active = true;
+    paintRloc(true);
+    var body = JSON.stringify({
+      lat: Math.round(lat * 1e6) / 1e6,
+      lng: Math.round(lng * 1e6) / 1e6,
+      acc: Math.max(0, Math.round(Number(pos.coords.accuracy) || 0)),
+      at: now
+    });
+    if (typeof fetch === "function") {
+      try { fetch(rlocUrl(), { method: "PUT", headers: { "Content-Type": "application/json" }, body: body }).catch(function () {}); } catch (e) {}
+    }
+  }
+  function rlocSync(d) {
+    if (!rlocShouldShare(d)) {
+      if (RLOC.watch != null || RLOC.sent || RLOC.active) rlocStop(true);
+      else paintRloc(false);
+      return;
+    }
+    if (RLOC.watch != null) { if (RLOC.active) paintRloc(true); return; }
+    try {
+      RLOC.watch = navigator.geolocation.watchPosition(onRlocFix, onRlocErr, {
+        enableHighAccuracy: true,
+        maximumAge: 5000,
+        timeout: 20000
+      });
+    } catch (e) {}
+  }
+  if (typeof window !== "undefined") window.__pcsFollowRiderLoc = { sync: rlocSync, stop: rlocStop, onFix: onRlocFix, onErr: onRlocErr, shouldShare: rlocShouldShare, state: function () { return RLOC; }, url: rlocUrl };
   function esc(v) { return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function txt(v, n) { return String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, n || 80); }
   function $(id) { return document.getElementById(id); }
@@ -87,6 +165,7 @@
     if ($("fl-style")) return;
     var st = document.createElement("style"); st.id = "fl-style";
     st.textContent = "#fl-live{background:#f0fdf4;color:#0b3d23;border:3px solid #2e9d4f;border-radius:16px;padding:12px}" +
+      "#fl-rloc{margin:4px 0 0;padding:4px 8px;border-radius:8px;background:#e0f2fe;border:1px solid #2563eb;color:#0b1c33;font:700 12px/1.3 system-ui,sans-serif;text-align:center}" +
       "#fl-live p{color:#0b3d23}.fl-status{display:block;margin:0 0 8px;padding:10px 12px;border-radius:12px;background:#0b6b3a;color:#fff !important;font-size:21px;font-weight:900;text-align:center}" +
       ".fl-under{display:flex;align-items:flex-start;gap:8px;margin:0 0 6px}.fl-under-main{flex:1 1 auto;min-width:0}#fl-call a{color:#0b3d23;font-weight:900;text-decoration:underline}" +
       ".fl-drv{display:flex;align-items:center;gap:10px;background:#0b3d23;color:#f3ead2;border:2px solid #d4b15a;border-radius:14px;padding:6px 10px;margin:0}#fl-live .fl-drv .fl-who,#fl-live .fl-drv .fl-car{color:#f3ead2}.fl-photo{width:64px;height:64px;border-radius:50%;object-fit:cover;border:3px solid #d4b15a;flex:none;background:#20371d}.fl-drv-t{min-width:0}.fl-drv .fl-plate{color:#0b3d23}" +
@@ -740,6 +819,7 @@
     try { arrivedCheck(d); } catch (e) {} /* arrived pop-up */
     try { nearCheck(d, now); } catch (e) {} /* about-to-arrive pop-up */
     draw(d, showCar);
+    try { rlocSync(d); } catch (e) {}
     try { postRide(d); } catch (e) {} /* v2.0m-bz */
   }
   function stopsList(d) { /* v76g: one line per stop between From and To, like the driver app */
@@ -916,6 +996,7 @@
     return !!end && now - end > END_SHOW_MS && now - end <= PR_SHOW_MS;
   }
   function endNow(d, why, now) { /* v2.0m-ca: the ended page; on a completed ride inside 48 h the stars / tip / survey stay */
+    try { rlocStop(true); } catch (e) {}
     var keep = prLate(d, now);
     if (keep) streamStop();
     message("Ride ended", why, true, keep);

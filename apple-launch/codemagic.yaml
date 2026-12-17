@@ -1,0 +1,29 @@
+# Backup builder (Matthew Nov 17: GitHub Actions first, Codemagic as backup). Free tier ~500 macOS min/month.
+# Connect the repo in the Codemagic UI only after Apple approval + Matthew's go. STAGED v2.0m-ca: same steps as
+# .github/workflows/ios-build.yml (bundled www, no server.url, iPhone only). TestFlight submit stays OFF.
+workflows:
+  pcs-rider-ios:
+    name: PCS Rides iOS
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    integrations: { app_store_connect: PCS_ASC_KEY }
+    environment:
+      ios_signing: { distribution_type: app_store, bundle_identifier: com.pcsrides.rider }
+      node: 20
+    scripts:
+      - name: Bundle the rider site (no server.url, no analytics)
+        script: python3 apple-launch/scripts/bundle_rider.py --repo "$CM_BUILD_DIR" --app-dir apple-launch/rider
+      - name: Capacitor iOS project
+        script: cd apple-launch/rider && npm install && npx cap add ios && npx capacitor-assets generate --ios --assetPath resources && npx cap sync ios
+      - name: Info.plist strings
+        script: python3 apple-launch/scripts/merge_plist.py apple-launch/rider/ios/App/App/Info.plist apple-launch/rider/Info.plist.additions.xml
+      - name: iPhone only + release checks
+        script: python3 apple-launch/scripts/ios_release_settings.py apple-launch/rider/ios/App --build-number "$BUILD_NUMBER"
+      - name: Signing profiles
+        script: xcode-project use-profiles
+      - name: Build IPA
+        script: xcode-project build-ipa --workspace apple-launch/rider/ios/App/App.xcworkspace --scheme App
+    artifacts: [ build/ios/ipa/*.ipa ]
+    # Upload to App Store Connect is OFF: Codemagic's app_store_connect publishing uploads the IPA to Apple even with
+    # submit_to_testflight: false. Add this back only after Matthew's go:
+    # publishing: { app_store_connect: { auth: integration, submit_to_testflight: false } }

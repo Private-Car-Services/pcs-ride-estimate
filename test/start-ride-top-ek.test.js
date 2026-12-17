@@ -109,5 +109,12 @@ test("start button handler is unchanged: sched-begin click disables it and calls
 });
 
 test("version is v2.0m-ek", () => {
-  assert.match(R("app/version.js"), /var APP_VERSION = "v2\.0m-ek";/);
+  /* v2.0m-el: accepts v2.0m-ek or any later version (the app's own pcsVersionCmp) */
+  const vbox = { window: {}, document: { readyState: "loading", addEventListener() {} } };
+  vbox.window.window = vbox.window; vbox.window.addEventListener = function () {}; vbox.window.document = vbox.document;
+  vbox.setInterval = function () {}; vbox.setTimeout = function () {}; vbox.clearInterval = function () {};
+  vm.createContext(vbox);
+  vm.runInContext(R("app/version.js"), vbox);
+  const v = (/^  var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1];
+  assert.ok(v && vbox.window.pcsVersionCmp(v, "v2.0m-ek") >= 0, "app/version.js: " + v);
 });
