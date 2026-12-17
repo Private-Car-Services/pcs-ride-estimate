@@ -60,7 +60,18 @@ test("only the driver app renders this card (no God mode copy)", function () {
 });
 
 test("version v2.0m-ej in version.js and the cache strings of the changed JS", function () {
-  assert.ok(/APP_VERSION = "v2\.0m-ej"/.test(R("app/version.js")));
-  ["app/index.html", "app/driver/index.html"].forEach((p) => { const h = R(p); assert.ok(/version\.js\?v=2\.0m-ej/.test(h) && /app\.js\?v=2\.0m-ej/.test(h), p); });
-  assert.ok(/version\.js\?v=2\.0m-ej/.test(R("god/index.html")));
+  /* v2.0m-ek: accepts v2.0m-ej or any later version (the app's own pcsVersionCmp) */
+  const vbox = { window: {}, document: { readyState: "loading", addEventListener() {} } };
+  vbox.window.window = vbox.window; vbox.window.addEventListener = function () {}; vbox.window.document = vbox.document;
+  vbox.setInterval = function () {}; vbox.setTimeout = function () {}; vbox.clearInterval = function () {};
+  vm.createContext(vbox);
+  vm.runInContext(R("app/version.js"), vbox);
+  const notOlder = (v, where) => assert.ok(v && vbox.window.pcsVersionCmp(v, "v2.0m-ej") >= 0, where + ": " + v);
+  notOlder((/^  var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1], "app/version.js");
+  ["app/index.html", "app/driver/index.html"].forEach((p) => {
+    const h = R(p);
+    notOlder((/version\.js\?v=([^"&]+)/.exec(h) || [])[1], p + " version.js");
+    notOlder((/app\.js\?v=([^"&]+)/.exec(h) || [])[1], p + " app.js");
+  });
+  notOlder((/version\.js\?v=([^"&]+)/.exec(R("god/index.html")) || [])[1], "god/index.html version.js");
 });

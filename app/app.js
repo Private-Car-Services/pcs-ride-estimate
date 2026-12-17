@@ -13467,15 +13467,19 @@
       var est = schedEstSetFare(r) ? schedEstCalc(r, 0, 0).text + " (PCS set this fare)" : (r.dropoff ? (schedEstSaved(r) || (state.schedEst || {})[r.id] || {}).text || "Estimating\u2026" : ""); /* v75s shared estimate */
       var notes = r.description && r.description !== r.dropoff && r.description !== r.notes ? r.description : "";
       var actions;
+      var startTop = ""; /* v2.0m-ek */
       if (onMeter) actions = '<p style="margin:8px 0;color:#0b3d23;font-weight:800">' + (meterShown(M) ? "Ride in progress on the meter above. Change the drop-off there any time." : "Ride in progress above. Change the drop-off there any time.") + '</p>' + drvCancelBtnHtml("sched", r.id); /* r13 */
       else if (inTrip) {
         var nav = schedNavUrl(r.pickup, r.pickupLat, r.pickupLng);
         var wayLine = trip.phase === "arrived" ? "You\u2019re at the pickup" : "On the way to the pickup";
         actions = '<div class="sched-trip" id="sched-trip" style="background:#ecfdf5;border:2px solid #0b6b3a;border-radius:12px;padding:10px;margin:8px 0">' +
-          '<p style="margin:0 0 6px;font-weight:800;color:#0b3d23">' + esc(wayLine) + "</p>" +
+          (trip.phase === "arrived" ? "" : '<p style="margin:0 0 6px;font-weight:800;color:#0b3d23">' + esc(wayLine) + "</p>") + /* v2.0m-ek: at the pickup, the heading moves up */
           (trip.phase === "arrived" ? "" : navButtonPcsHtml() + schedTurnHtml()) + /* v2.0m-c: Navigate to pickup */ /* v75s: in-app turn-by-turn on the map below */
           (trip.phase === "arrived"
-            ? '<button type="button" id="sched-begin" data-sched-id="' + esc(r.id) + '" style="' + SCHED_BTN_BIG + '">Rider is in \u2013 start the ride</button>' +
+            ? (startTop = '<div class="sched-trip sched-start-top" id="sched-start-top" style="background:#ecfdf5;border:2px solid #0b6b3a;border-radius:12px;padding:10px;margin:8px 0">' + /* v2.0m-ek (Matthew 12/17): "You\u2019re at the pickup" + "Rider is in \u2013 start the ride" go under the status box, above Rider. Same look, same id, same handler. */
+              '<p style="margin:0 0 6px;font-weight:800;color:#0b3d23">' + esc(wayLine) + "</p>" +
+              '<button type="button" id="sched-begin" data-sched-id="' + esc(r.id) + '" style="' + SCHED_BTN_BIG + '">Rider is in \u2013 start the ride</button>' +
+              "</div>", "") +
               (navTestOn() ? '<button type="button" id="sched-arr-open" style="' + SCHED_BTN_2 + '">Show the arrival screen</button>' : "") /* v75y test flag */
             : '<button type="button" id="sched-arrived" data-sched-id="' + esc(r.id) + '" style="' + SCHED_BTN_BIG + '">' + esc(schedPickupStatusText(r)) + "</button>") +
           (nav ? '<p style="margin:6px 0 0;text-align:right"><a id="sched-nav-pickup" href="' + esc(nav) + '"' + (/^maps:/.test(nav) ? "" : ' target="_blank" rel="noopener"') + ' style="color:#0b3d23;font-size:14px;font-weight:700;text-decoration:underline">Open in Apple Maps (optional)</a></p>' : "") +
@@ -13502,6 +13506,7 @@
         '<p style="margin:0 0 6px;font-size:20px;font-weight:800;color:#111">' + esc(prettyScheduleWhen(r.start)) + "</p>" +
         prepaidBadgeHtml(prepaidOf(r)) + /* v75v */
         (rateOvOf(r) ? rateOvBadgeHtml("sched-contract-" + esc(r.id)) : "") + /* v76j */
+        startTop + /* v2.0m-ek (Matthew 12/17): under the green status box, above the Rider line */
         '<div id="sched-rider-home">' + schedRiderLineHtml(r) + "</div>" +
         '<div id="sched-bill-home">' + schedBillHostHtml(r, inTrip || onMeter) + "</div>" +
         '<p style="margin:0 0 6px;color:#1a1a1a"><strong style="' + SCHED_LBL + '">Pickup:</strong> ' + esc(r.pickup || "\u2014") + "</p>" +
