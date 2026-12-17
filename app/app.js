@@ -6165,6 +6165,16 @@
     return true;
   }
 
+  /* v2.0m-ej (Matthew 12/16): "Last logged mileage: 255130" = the app's own last reading (lastKnownOdometer: the previous
+     shift's closing odometer, or else the latest logged odometer), plain integer. No reading yet: blank dash, never a guess. */
+  function lastLoggedMileageLine() {
+    var v = null;
+    try { v = lastKnownOdometer(); } catch (e) { v = null; }
+    v = Number(v);
+    var txt = v > 0 && isFinite(v) ? String(Math.floor(v)) : "—";
+    return '<p class="fine" id="miles-last-logged">Last logged mileage: ' + esc(txt) + "</p>";
+  }
+
   function milesStartCard() {
     if (ROLE !== "driver" || !signedIn() || !state.milesNeedStart) return "";
     try { if (qOffline() && !state.loginGate) return ""; } catch (e) {} /* v75u: login gate shows it while Offline; v73: no odometer prompt while Offline (asked when he taps Available) */
@@ -6182,6 +6192,7 @@
       '<div class="card miles-gate" id="miles-gate">' +
       '<p class="tag">' + esc(tag) + "</p>" +
       '<p class="lede">' + esc(lede) + "</p>" +
+      (closed ? lastLoggedMileageLine() : "") + /* v2.0m-ej (Matthew 12/16): "Last logged mileage" under the New shift paragraph */
       (closed && milesTodayTotal() > 0 /* v72y: incl. mileage-only entries (e.g. the 74 mi 4:30-5:50 AM) */
         ? '<p class="fine">Today so far (before this shift): ' + milesTodayTotal().toFixed(1) + " mi</p>"
         : "") +
