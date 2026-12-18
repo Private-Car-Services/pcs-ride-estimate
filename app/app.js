@@ -10603,8 +10603,20 @@
   function squarePaidPrepaid(P, ride) {
     var pp = prepaidOf(ride ? Object.assign({}, ride, { prepaid: true }) : null) || { invoiceNo: "", amountCents: null, taxCents: null, squarePaid: true, sq: null };
     pp.squarePaid = true; pp.invoiceNo = pp.invoiceNo || String((P && P.invoiceNo) || "");
-    var pt = sqCents(P && P.amountCents);
-    if (prepaidTotals(pp).total == null && pt > 0) { pp.amountCents = pt; pp.taxCents = 0; pp.sq = { subtotalCents: pt, taxCents: 0, tipCents: sqCents(P.tipCents), totalCents: pt, paidTotalCents: sqCents(P.paidTotalCents), split: false }; }
+    var pt = sqCents(P && P.amountCents), pTip = sqCents(P && P.tipCents), pPaid = sqCents(P && P.paidTotalCents);
+    var q = pp.sq || null, amt = sqCents(pp.amountCents), tax = sqCents(pp.taxCents);
+    var isSplit = !!(q && (q.split || (q.subtotalCents != null && amt != null && q.subtotalCents !== amt) || (q.taxCents != null && tax != null && q.taxCents !== tax)));
+    var cur = prepaidTotals(pp);
+    if (!isSplit && cur.total == null && pt > 0) {
+      pp.amountCents = pt; pp.taxCents = 0;
+      pp.sq = { subtotalCents: pt, taxCents: 0, tipCents: pTip, totalCents: pt, paidTotalCents: pPaid, split: false };
+    } else if (!isSplit && (pTip != null || (pPaid != null && pPaid > 0))) { /* v2.0m-en: live verified Square tip & grand total override stale UNPAID ride.sqInvoice snapshot */
+      var baseSq = q ? Object.assign({}, q) : { subtotalCents: amt, taxCents: tax, totalCents: cur.total, split: false };
+      if (pTip != null) baseSq.tipCents = pTip;
+      if (pPaid != null && pPaid > 0) baseSq.paidTotalCents = pPaid;
+      else if (pTip != null && cur.total != null && (!q || !q.paidTotalCents)) baseSq.paidTotalCents = cur.total + pTip;
+      pp.sq = baseSq;
+    }
     return pp;
   }
   if (typeof window !== "undefined") window.__pcsPaidTotals = squarePaidTotalsHtml; /* v2.0m-eb test hook */
@@ -10987,7 +10999,7 @@
     var com = pp && pp.amountCents != null ? Math.round(sub * (Number(pct) || 0) / 100) : (f && typeof meterCommissionCents === "function" ? meterCommissionCents(f, Number(pct) || 0) : Math.round(sub * (Number(pct) || 0) / 100));
     return { fareSub: sub, fareTax: tax, fareTotal: sub + tax, commissionCents: com };
   }
-  if (typeof window !== "undefined") window.__pcsPrepaid = { of: prepaidOf, badge: prepaidBadgeText, week: prepaidWeekNumbers, totals: prepaidTotals, totalsHtml: prepaidTotalsHtml, badgeHtml: prepaidBadgeHtml }; /* test hook */
+  if (typeof window !== "undefined") window.__pcsPrepaid = { of: prepaidOf, badge: prepaidBadgeText, week: prepaidWeekNumbers, totals: prepaidTotals, totalsHtml: prepaidTotalsHtml, badgeHtml: prepaidBadgeHtml, paidPrepaid: squarePaidPrepaid }; /* test hook */
   /* v77.11 (Matthew 10/20, audit): a ride with a saved/prepaid Square invoice NEVER shows a meter dollar amount. Miles/time are
      still tracked for records. Returns the text to show where the meter price would go (pure, tested). */
   function invoiceFareText(pp) {
@@ -22989,6 +23001,7 @@
     /* v72x: Leaflet drag/pinch also count as "driver is looking around" (iOS sometimes only gives Leaflet the touch) */
     try { liveMap.on("dragstart drag zoomstart", function () { if (!nav.programmatic && liveMap.dragging && (liveMap.dragging.moving && liveMap.dragging.moving())) { nav.touchAt = Date.now(); navRecenterSync(); } }); } catch (e) {}
     try { liveMap.touchZoom.enable(); liveMap.dragging.enable(); liveMap.doubleClickZoom.enable(); liveMap.scrollWheelZoom.enable(); } catch (e) {}
+    try { navWireRotInput(liveMap); } catch (e) {} /* v2.0m-eo (Matthew 12/17): un-rotate drag & pinch-zoom when Heading up rotates the map container */
     /* toggles live OUTSIDE the map element (so heading-up rotation never turns the buttons) */
     var stage = box.parentNode;
     if (stage) {
@@ -23032,6 +23045,66 @@
     try { var o = localStorage.getItem(NAV_ORIENT_KEY); if (o === "heading" || o === "north") return o; } catch (e) {}
     try { return navRideOn() ? "heading" : "north"; } catch (e) { return "north"; }
   }
+  /* v2.0m-eo (Matthew 12/17): Heading up rotates the Leaflet container with CSS transform:rotate(...).
+     Un-rotate screen drag deltas and pointer/touch points by the inverse container angle so panning and
+     pinch-zooming always follow the driver's fingers (and never invert at 180 deg or skew at 45 deg). */
+  function navRotCS(box) {
+    var rot = box && box.__navRot;
+    if (!rot) return null;
+    var c = null, s = null;
+    try {
+      var tr = getComputedStyle(box).transform;
+      var m = tr && tr !== "none" ? /^matrix\(([^,]+),\s*([^,]+),/.exec(tr) : null;
+      if (m) {
+        var a = Number(m[1]), b = Number(m[2]), n = Math.hypot(a, b);
+        if (n > 1e-6) { c = a / n; s = b / n; }
+      }
+    } catch (e) {}
+    if (c == null || s == null) {
+      var rad = (Number(rot.deg) || 0) * Math.PI / 180;
+      c = Math.cos(rad); s = Math.sin(rad);
+    }
+    if (Math.abs(c - 1) < 1e-4 && Math.abs(s) < 1e-4) return null;
+    return { c: c, s: s };
+  }
+  function navWireRotInput(map) {
+    if (!map || map.__pcsRotInputWired || !window.L) return;
+    map.__pcsRotInputWired = true;
+    var box = map.getContainer();
+    var origMouseToContainer = map.mouseEventToContainerPoint;
+    map.mouseEventToContainerPoint = function (e) {
+      var cs = navRotCS(box);
+      if (!cs || !e || typeof e.clientX !== "number" || typeof e.clientY !== "number") {
+        return origMouseToContainer.call(map, e);
+      }
+      var rect = box.getBoundingClientRect();
+      var dx = e.clientX - (rect.left + rect.right) / 2;
+      var dy = e.clientY - (rect.top + rect.bottom) / 2;
+      return window.L.point(
+        (dx * cs.c + dy * cs.s) + (box.clientWidth / 2),
+        (-dx * cs.s + dy * cs.c) + (box.clientHeight / 2)
+      );
+    };
+    var drag = map.dragging && map.dragging._draggable;
+    if (drag && !drag.__pcsRotPredrag) {
+      drag.__pcsRotPredrag = true;
+      drag.on("predrag", function (ev) {
+        var cs = navRotCS(box);
+        if (!cs) return;
+        var orig = ev && ev.originalEvent;
+        var first = (orig && orig.touches && orig.touches.length === 1) ? orig.touches[0] : orig;
+        if (!first || typeof first.clientX !== "number" || typeof first.clientY !== "number") return;
+        if (!drag._startPoint || !drag._startPos) return;
+        var dx = first.clientX - drag._startPoint.x;
+        var dy = first.clientY - drag._startPoint.y;
+        drag._newPos = window.L.point(
+          drag._startPos.x + (dx * cs.c + dy * cs.s),
+          drag._startPos.y + (-dx * cs.s + dy * cs.c)
+        );
+      });
+    }
+  }
+  if (typeof window !== "undefined") window.__pcsNavRotInput = { cs: navRotCS, wire: navWireRotInput }; /* test hook */
   function navApplyOrient() {
     if (!liveMap) return;
     var box = liveMap.getContainer(), stage = box && box.parentNode;
