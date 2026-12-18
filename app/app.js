@@ -4783,6 +4783,7 @@
       if (!(end > 0)) { end = start; src = "unknown (zero length)"; }
     }
     try { closeOnlineSegment(row, end > 0 ? end : now); } catch (e) {}
+    try { rtTick(end > 0 ? end : now, true); } catch (e) {} /* v2.0m-ep: never leave Lyft/Uber/PCS segment open past shift end */
     row.shiftClosed = true; row.lastUpdate = now;
     if (o.forced) row.forcedLogout = o.forced; else { row.staleClosedAt = now; row.autoClosed = { at: now, why: o.why }; }
     if (start > 0) {
@@ -5724,7 +5725,23 @@
   function hosDutyFromRecords(pcObj, rows) {
     var out = [];
     if (pcObj && typeof pcObj === "object") Object.keys(pcObj).forEach(function (k) { var v = pcObj[k]; if (!/^\d{13}$/.test(k) || !v || typeof v !== "object" || v.rest) return; var s = Number(v.s) || 0, e = Number(v.e) || 0; if (s > 0 && e - s >= HOS_MIN_PIECE_MS) out.push([s, e]); });
-    (rows || []).forEach(function (r) { var rs = r && r.rideSegments; if (!rs || typeof rs !== "object") return; Object.keys(rs).forEach(function (k) { var x = rs[k] || {}, s = Number(x.start) || 0, e = Number(x.end) || 0; if (s > 0 && e > s) out.push([s, e]); }); });
+    (rows || []).forEach(function (r) {
+      var rs = r && r.rideSegments; if (!rs || typeof rs !== "object") return;
+      var shs = r && r.shifts && typeof r.shifts === "object" ? Object.keys(r.shifts).map(function (k) { return r.shifts[k]; }).filter(function (v) { return v && Number(v.shiftEndedAt) > 0; }) : [];
+      var maxEnd = shs.reduce(function (m, v) { return Math.max(m, Number(v.shiftEndedAt) || 0); }, 0);
+      Object.keys(rs).forEach(function (k) {
+        var x = rs[k] || {}, s = Number(x.start) || 0, e = Number(x.end) || 0;
+        if (!(s > 0 && e > s)) return;
+        /* v2.0m-ep: a stale rideSegment whose end ran past its closed shift cannot bridge an overnight HOS reset */
+        if (shs.length) {
+          var cap = 0;
+          shs.forEach(function (v) { var ss = Number(v.shiftStartedAt) || 0, se = Number(v.shiftEndedAt) || 0; if (ss > 0 && s >= ss - 60000 && s <= se + 60000 && se > cap) cap = se; });
+          if (!cap && r.shiftClosed === true && maxEnd > s) cap = maxEnd;
+          if (cap > s && e > cap) e = cap;
+        }
+        if (e > s) out.push([s, e]);
+      });
+    });
     return hosMerge(out);
   }
   function hosMerge(list) {
@@ -21145,6 +21162,7 @@
           startedAt: now,
           lastUpdate: now
         };
+        try { rtTick(now, true); } catch (e) {} /* v2.0m-ep: close any open Lyft/Uber/PCS ride segment on shift close */
         try { hosLastPush = 0; hosTick(now); hosOnShiftClose(now); } catch (e) {} /* v72r: final HOS segment + mandatory rest */
         closeOnlineSegment(row, now);
         row.endOdometer = odo;
@@ -21192,7 +21210,9 @@
       milesEndSkip.addEventListener("click", function () {
         var closed = todayMilesRow();
         if (closed) {
-          closeOnlineSegment(closed, Date.now());
+          var endNow = Date.now();
+          try { rtTick(endNow, true); } catch (e) {} /* v2.0m-ep: close any open ride segment on skip-odometer shift close */
+          closeOnlineSegment(closed, endNow);
           closed.shiftClosed = true;
           closed.lastUpdate = Date.now();
           persistMilesRow(closed);
@@ -24492,8 +24512,21 @@
         ? DL.rideSegmentStaysOpen({ force: !!force || day !== today, manualBusy: qManualBusy(), autoBusy: qAutoBusy(), autoLive: false, assigned: !!last.assigned, type: last.type, onBreak: qOnBreak(), offline: qOffline(), sameDay: day === today })
         : (!force && qManualBusy() && !qOnBreak() && day === today);
       if (stay) return;
-      var mi = rtMiles() - (Number(last.startMiles) || 0);
-      list = list.slice(); list[list.length - 1] = Object.assign({}, last, { end: now, minutes: Math.round((now - last.start) / 60000), miles: Math.max(0, Math.round(mi * 10) / 10) });
+      var endAt = now;
+      if (day !== today) { /* v2.0m-ep: never stamp next morning's clock-in time onto yesterday's unclosed ride segment */
+        var dayRow = null; try { dayRow = (readMilesLocal() || {})[day] || null; } catch (e) {}
+        var cap = 0;
+        if (dayRow && dayRow.shifts && typeof dayRow.shifts === "object") {
+          Object.keys(dayRow.shifts).forEach(function (sk) {
+            var sv = dayRow.shifts[sk] || {}, ss = Number(sv.shiftStartedAt) || 0, se = Number(sv.shiftEndedAt) || 0;
+            if (se > last.start && (!ss || last.start >= ss - 60000) && se > cap) cap = se;
+          });
+        }
+        if (!cap && dayRow && Number(dayRow.lastUpdate) > last.start) cap = Number(dayRow.lastUpdate);
+        if (cap > last.start && cap < endAt) endAt = cap;
+      }
+      var mi = day === today ? (rtMiles() - (Number(last.startMiles) || 0)) : 0;
+      list = list.slice(); list[list.length - 1] = Object.assign({}, last, { end: endAt, minutes: Math.max(0, Math.round((endAt - last.start) / 60000)), miles: Math.max(0, Math.round(mi * 10) / 10) });
       rtSave(day, list);
     });
     if (force || !DL || !DL.foldRideSegments) return;
