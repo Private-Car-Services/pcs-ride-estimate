@@ -11378,9 +11378,9 @@
   }
   /* r13e (Matthew 10/23 10:55 PM): nav to a pickup was running the night before an 11:15 AM ride. Head to pick up opens
      2 h before the pickup time; a "pickup" trip or a lock for a ride further out than that is dropped (also on reload). */
-  var SCHED_HEAD_EARLY_MS = 2 * 60 * 60 * 1000;
-  function schedTooEarly(r, now) { var t = Date.parse(r && r.start); return isFinite(t) && t - (now || Date.now()) > SCHED_HEAD_EARLY_MS; }
-  function schedHeadOpensAt(r) { var t = Date.parse(r && r.start); if (!isFinite(t)) return ""; try { return new Date(t - SCHED_HEAD_EARLY_MS).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }); } catch (e) { return ""; } }
+  /* v2.0m-es (Matthew 12/19): 2-hour hold removed so drivers can tap Head to pick up anytime on assigned rides. */
+  function schedTooEarly() { return false; }
+  function schedHeadOpensAt() { return ""; }
   function schedStopHeading(id) { /* before arrival only: nav off, lock off, the ride stays scheduled + assigned to me */
     var lk = rideLockRaw(); if (lk && lk.k === "sched" && lk.id === String(id) && lk.arr) return false; /* r13f: arrived per the lock, even with no trip in memory */
     var t = schedTripNow();
