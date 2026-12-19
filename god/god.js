@@ -8928,6 +8928,49 @@
     return lines.join("\n") + "\n";
   }
 
+  function godRentalMileageHtml() {
+    var miles = state.miles || {}, roster = state.roster || {}, rentals = {};
+    Object.keys(miles).forEach(function (id) {
+      var days = miles[id] || {}, r = roster[id] || {}, name = r.name || id;
+      var prof = String(r.carPlate || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      Object.keys(days).sort().forEach(function (ymd) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return;
+        var row = days[ymd];
+        if (!row || typeof row !== "object") return;
+        var sh = row.shifts && typeof row.shifts === "object" ? row.shifts : {};
+        Object.keys(sh).forEach(function (k) {
+          var x = sh[k];
+          if (!x || typeof x !== "object") return;
+          var pl = String(x.plate || row.plate || "").toUpperCase().trim();
+          var pk = pl.replace(/[^A-Z0-9]/g, "");
+          var isRent = !!x.isRental || (!!pk && !!prof && pk !== prof);
+          if (!isRent || !pk) return;
+          var bk = id + "::" + pk;
+          if (!rentals[bk]) rentals[bk] = { driver: name, plate: pl, firstStart: null, lastEnd: null, exactMiles: 0, tracked: 0, shifts: 0, days: [] };
+          var b = rentals[bk];
+          var st = dmNum(x.startOdo), en = dmNum(x.endOdo);
+          if (st != null && (b.firstStart == null || st < b.firstStart)) b.firstStart = st;
+          if (en != null && (b.lastEnd == null || en > b.lastEnd)) b.lastEnd = en;
+          if (st != null && en != null && en >= st) { b.exactMiles = dmRound1(b.exactMiles + (en - st)); b.shifts += 1; }
+          b.tracked = Math.round((b.tracked + (dmNum(x.trackedMiles) || 0)) * 100) / 100;
+          if (b.days.indexOf(ymd) === -1) b.days.push(ymd);
+        });
+      });
+    });
+    var keys = Object.keys(rentals);
+    if (!keys.length) return "";
+    return '<div style="border:1px solid rgba(240,212,138,.45);border-radius:8px;padding:8px 10px;margin:8px 0 12px;background:rgba(240,212,138,.08)">' +
+      '<strong style="color:#f0d48a">Rental vehicle exact mileage</strong>' +
+      keys.map(function (k) {
+        var b = rentals[k], span = b.firstStart != null && b.lastEnd != null && b.lastEnd >= b.firstStart ? dmRound1(b.lastEnd - b.firstStart) : null;
+        return '<div class="fine" style="margin-top:6px"><strong>' + esc(b.driver) + ' · Rental ' + esc(b.plate) + '</strong> (' + esc(b.days.join(", ")) + ')<br>' +
+          'Odometer: ' + (b.firstStart != null ? esc(b.firstStart.toLocaleString("en-US")) : "—") + ' → ' + (b.lastEnd != null ? esc(b.lastEnd.toLocaleString("en-US")) : "open") +
+          ' · <strong>Exact shift miles: ' + esc(b.exactMiles.toFixed(1)) + ' mi</strong>' +
+          (span != null && b.shifts > 1 ? ' · Total span: ' + esc(span.toFixed(1)) + ' mi' : '') +
+          ' · GPS tracked: ' + esc(b.tracked.toFixed(1)) + ' mi</div>';
+      }).join("") + '</div>';
+  }
+
   function dailyMilesPanelHtml() {
     if (state.milesError === "denied") return '<p class="fine">Mileage data: access denied by Firebase rules.</p>';
     var rows = dailyMilesRowsNow();
@@ -8958,7 +9001,7 @@
             "</div>";
         }).join("");
     }).join("");
-    return head + '<div class="dm-list">' + body + "</div>";
+    return head + godRentalMileageHtml() + '<div class="dm-list">' + body + "</div>";
   }
 
   /* ---------- v75 (Oct 13): God Home menu: Vehicle Maintenance + Monthly Goal (v75g: god/goal.js, own password, local only) ----------
@@ -8997,20 +9040,29 @@
     Object.keys(r).forEach(function (id) { var x = r[id] || {}; if (!hit && v.model && String(x.carModel || "").toLowerCase() === String(v.model).toLowerCase() && (!v.make || String(x.carMake || "").toLowerCase() === String(v.make).toLowerCase())) hit = id; });
     return hit;
   }
-  function vmOdoHistory(driverId) { /* [{at, odo}] from the driver app's shift odometers */
+  function vmOdoHistory(driverId, vehiclePlate) { /* [{at, odo}] from the driver app's shift odometers (excludes rentals / other plates) */
     var days = (state.miles || {})[driverId] || {}, out = [];
+    var vp = String(vehiclePlate || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     Object.keys(days).forEach(function (ymd) {
       var row = days[ymd]; if (!row || typeof row !== "object") return; var base = vmDayMs(ymd);
-      [row.startOdometer, row.endOdometer, row.priorEndOdometer].forEach(function (o, i) { if (dmNum(o) > 0) out.push({ at: base + i, odo: dmNum(o) }); });
+      var rp = String(row.plate || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (!row.isRental && (!vp || !rp || rp === vp)) {
+        [row.startOdometer, row.endOdometer, row.priorEndOdometer].forEach(function (o, i) { if (dmNum(o) > 0) out.push({ at: base + i, odo: dmNum(o) }); });
+      }
       var sh = row.shifts && typeof row.shifts === "object" ? row.shifts : {};
-      Object.keys(sh).forEach(function (k) { var x = sh[k] || {}, at = dmNum(x.shiftStartedAt) || dmNum(k) || base;
-        if (dmNum(x.startOdo) > 0) out.push({ at: at, odo: dmNum(x.startOdo) }); if (dmNum(x.endOdo) > 0) out.push({ at: at + 1, odo: dmNum(x.endOdo) }); });
+      Object.keys(sh).forEach(function (k) {
+        var x = sh[k] || {}, at = dmNum(x.shiftStartedAt) || dmNum(k) || base;
+        var xp = String(x.plate || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (x.isRental || (vp && xp && xp !== vp)) return;
+        if (dmNum(x.startOdo) > 0) out.push({ at: at, odo: dmNum(x.startOdo) });
+        if (dmNum(x.endOdo) > 0) out.push({ at: at + 1, odo: dmNum(x.endOdo) });
+      });
     });
     return out.sort(function (a, b) { return a.odo - b.odo; });
   }
   function vmCalc(v, now) {
     now = now || Date.now();
-    var did = v.personal ? "" : vmDriverFor(v), hist = did ? vmOdoHistory(did) : [], app = hist.length ? hist[hist.length - 1] : null; /* v2.0m-o: personal = no driver */
+    var did = v.personal ? "" : vmDriverFor(v), hist = did ? vmOdoHistory(did, v.plate) : [], app = hist.length ? hist[hist.length - 1] : null; /* v2.0m-o: personal = no driver */
     /* v2.0i (Harry r4 #3): current miles = the ONE per-plate rule (PCSVM.fromInspection over the assigned driver's inspections, God-accepted lower readings) */
     var Mi = window.PCSVM, insp = Mi && Mi.fromInspection ? Mi.fromInspection(vmDvirFor(v), v.plate, now, v.odoAccept) : null, cur = insp ? insp.cur : null, src = insp ? "latest " + insp.src + " " + insp.date + " \u00b7 plate " + insp.plate : (v.plate ? "no inspection odometer for this plate yet" : "no plate on file: add the plate");
     if (v.personal) { var po = v.odoOverride || {}; insp = null; cur = dmNum(po.miles) > 0 ? dmNum(po.miles) : null; src = cur != null ? (po.date ? "typed by you " + po.date : "saved " + (po.at ? vmFmtDate(po.at) : "") + (po.by ? " \u00b7 " + po.by : "")) : "type the current mileage below"; } /* v2.0m-o (Matthew 10/30): personal vehicle, mileage Matthew types */

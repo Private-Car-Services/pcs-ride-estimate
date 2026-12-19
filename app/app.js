@@ -3594,11 +3594,19 @@
       if (Number(row.startOdometer) > gf.to + ODO_JUMP_MAX) row.startOdometer = gf.to;
       ["priorEndOdometer", "firstStartOdometer"].forEach(function (k) { if (Number(row[k]) > gf.to + ODO_JUMP_MAX) row[k] = gf.to; });
     }
-    var last = null; try { last = lastKnownOdometer(); } catch (e) {}
-    var floor = Math.max(Number(row.priorEndOdometer) || 0, 0);
+    var rowPlate = normalizePlate((row && row.plate) || activePlate());
+    var rowRental = row && row.isRental != null ? !!row.isRental : isRentalPlate(rowPlate);
+    var last = null; try { last = lastKnownOdometer(rowPlate); } catch (e) {}
+    var floor = rowRental ? 0 : Math.max(Number(row.priorEndOdometer) || 0, 0);
     var sh = row.shifts && typeof row.shifts === "object" ? row.shifts : {};
     Object.keys(sh).forEach(function (k) { var x = sh[k]; if (!x) return; if (Number(x.endOdo) > 0 && Number(x.endOdo) < Number(x.startOdo)) x.endOdo = x.startOdo; });
-    Object.keys(sh).forEach(function (k) { var x = sh[k]; if (x && Number(x.endOdo) > floor && Number(x.endOdo) >= Number(x.startOdo || 0) && !(gf && Number(x.endOdo) > gf.to + ODO_JUMP_MAX)) floor = Math.max(floor, Number(x.startOdo) > 0 ? Number(x.endOdo) : 0); });
+    Object.keys(sh).forEach(function (k) {
+      var x = sh[k];
+      if (!x) return;
+      var xSame = rowRental ? (!!x.plate && samePlate(x.plate, rowPlate)) : (!x.isRental && (!x.plate || !rowPlate || samePlate(x.plate, rowPlate)));
+      if (!xSame) return;
+      if (Number(x.endOdo) > floor && Number(x.endOdo) >= Number(x.startOdo || 0) && !(gf && Number(x.endOdo) > gf.to + ODO_JUMP_MAX)) floor = Math.max(floor, Number(x.startOdo) > 0 ? Number(x.endOdo) : 0);
+    });
     if (!(floor > 0) && last > 0) floor = last;
     if (row.priorEndOdometer != null && !(Number(row.priorEndOdometer) > 0) && floor > 0) row.priorEndOdometer = floor;
     if (row.startOdometer != null && floor > 0 && Number(row.startOdometer) < floor && !shiftClosed(row)) { row.odoRepaired = { from: Number(row.startOdometer), to: floor, at: Date.now(), why: "opening odometer below last reading" }; row.startOdometer = floor; }
@@ -4013,7 +4021,7 @@
     return { now: now, rides: (function () { try { return rtToday(); } catch (e) { return []; } })(), /* v2.0m-q */ track: (function () { try { return trkToday(); } catch (e) { return null; } })(), onPersonal: function (on) { trkSetPersonal(on); }, /* v2.0m-s */ days: Math.max(15, Number(state.dlDays) || 15), snapshots: snaps, more: function (n) { state.dlDays = n; openDriverLog("history:" + (n - 1)); }, currentStatus: cur, currentNote: qOffline() ? "Offline (logged in)" : qOnBreak() ? "On break" : qAutoBreak() ? "Break (auto, available)" : "",
       fluidsDays: (function () { try { return Number(localStorage.getItem("pcs-dvir-fluids-days")) || 7; } catch (e) { return 7; } })(), /* v74: God-editable fluids interval */
       dvirItems: (function () { try { return JSON.parse(localStorage.getItem("pcs-dvir-cfg") || "null"); } catch (e) { return null; } })(), /* God-mode checklist (rides/DVIRCFG) */
-      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, lastOdo: (function () { try { return lastKnownOdometer(); } catch (e) { return null; } })(), odoCheck: dvirOdoCheck, /* v75u; v2.0m-es2 lastOdo */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
+      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, lastOdo: (function () { try { return lastKnownOdometer(); } catch (e) { return null; } })(), odoCheck: dvirOdoCheck, /* v75u; v2.0m-et lastOdo */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
       signOf: function (d) { var l = dlRec("signs")[d], sv = (hist.signs || {})[d]; if (sv && sv.needsSign && !(l && Number(l.at) > Number(sv.editedAt))) return sv; /* v2.0m-bq: God edited the day after this phone's signature */ return l || sv || null; },
       onSign: function (d, rec) { dlPut("signs", d, rec); },
       dvirOf: function (d, k) { var a = dlRec("dvir")[d] || {}, b2 = (hist.dvir || {})[d] || {}; if (b2[k] && b2[k].deleted === true) return null; /* v2.0m-bq: God deleted it */ var r = (b2[k] && b2[k].godOrig ? b2[k] : null) || a[k] || b2[k] || null; /* v2.0m-bq: a God edit wins over this phone's copy */ if (r && b2[k] && b2[k].cleared) r = Object.assign({}, r, { cleared: b2[k].cleared });
@@ -4172,6 +4180,134 @@
   function vehPickSet(plate, how) { var pl = normalizePlate(plate || ""); if (!pl) return null; var p = { plate: pl, at: Date.now(), how: how || "gate" }; vehPickMem = p; try { localStorage.setItem(VEH_PICK_KEY, JSON.stringify(p)); } catch (e) {} return p; }
   function vehPickClear() { vehPickMem = null; try { localStorage.removeItem(VEH_PICK_KEY); } catch (e) {} }
   function dlPlate() { var p = vehPickRead(); return p ? normalizePlate(p.plate) : normalizePlate((readDriverAccount() || {}).carPlate || ""); }
+  /* v2.0m-et (Matthew 12/19): separate odometer tracking per vehicle plate, mid-day vehicle switching, and exact rental mileage calculation */
+  function profilePlate() { try { return normalizePlate((readDriverAccount() || {}).carPlate || ""); } catch (e) { return ""; } }
+  function activePlate() { return dlPlate() || profilePlate(); }
+  function isRentalPlate(plate) {
+    var pl = normalizePlate(plate || activePlate()), prof = profilePlate();
+    return !!(pl && prof && !samePlate(pl, prof));
+  }
+  function lastOdoKeyForPlate(plate) {
+    var pl = normalizePlate(plate || activePlate());
+    if (isRentalPlate(pl)) return "pcs-driver-lastodo-" + driverPresenceId() + "-" + plateKey(pl);
+    return "pcs-driver-lastodo-" + driverPresenceId();
+  }
+  function vehicleMileageSummary() {
+    var map = {}, prof = profilePlate(), byPlate = {};
+    try { map = readMilesLocal() || {}; } catch (e) {}
+    function bucket(pl, rentalFlag) {
+      var norm = normalizePlate(pl || prof || "") || "UNKNOWN";
+      var key = plateKey(norm) || "UNKNOWN";
+      if (!byPlate[key]) {
+        byPlate[key] = {
+          plate: norm,
+          isRental: rentalFlag != null ? !!rentalFlag : isRentalPlate(norm),
+          firstStartOdo: null,
+          lastEndOdo: null,
+          exactOdoMiles: 0,
+          totalSpanMiles: null,
+          trackedMiles: 0,
+          closedShifts: 0,
+          openShift: null,
+          days: [],
+          shifts: []
+        };
+      } else if (rentalFlag) {
+        byPlate[key].isRental = true;
+      }
+      return byPlate[key];
+    }
+    var days = Object.keys(map).filter(function (d) { return /^\d{4}-\d{2}-\d{2}$/.test(d); }).sort();
+    var seen = {};
+    days.forEach(function (d) {
+      var row = map[d];
+      if (!row || typeof row !== "object") return;
+      var sh = row.shifts && typeof row.shifts === "object" ? row.shifts : {};
+      var rowPlate = normalizePlate(row.plate || prof || "");
+      Object.keys(sh).sort().forEach(function (k) {
+        var x = sh[k];
+        if (!x || typeof x !== "object") return;
+        var sk = String(Number(x.shiftStartedAt) || Number(k) || k);
+        if (seen[sk]) return;
+        seen[sk] = 1;
+        var pl = normalizePlate(x.plate || rowPlate || prof || "");
+        var isRent = x.isRental != null ? !!x.isRental : (row.isRental != null && samePlate(pl, rowPlate) ? !!row.isRental : isRentalPlate(pl));
+        var b = bucket(pl, isRent);
+        var st = x.startOdo != null && isFinite(Number(x.startOdo)) ? Number(x.startOdo) : null;
+        var en = x.endOdo != null && isFinite(Number(x.endOdo)) ? Number(x.endOdo) : null;
+        var odoMi = st != null && en != null && en >= st ? Math.round((en - st) * 10) / 10 : null;
+        var trk = Number(x.trackedMiles) || 0;
+        if (st != null && (b.firstStartOdo == null || st < b.firstStartOdo)) b.firstStartOdo = st;
+        if (en != null && (b.lastEndOdo == null || en > b.lastEndOdo)) b.lastEndOdo = en;
+        if (odoMi != null) { b.exactOdoMiles = Math.round((b.exactOdoMiles + odoMi) * 10) / 10; b.closedShifts += 1; }
+        b.trackedMiles = Math.round((b.trackedMiles + trk) * 100) / 100;
+        if (b.days.indexOf(d) === -1) b.days.push(d);
+        b.shifts.push({ day: d, startOdo: st, endOdo: en, odoMiles: odoMi, trackedMiles: round2(trk), open: false });
+      });
+      if (!shiftClosed(row) && row.startOdometer != null && isFinite(Number(row.startOdometer))) {
+        var rpl = normalizePlate(row.plate || activePlate() || prof || "");
+        var rRent = row.isRental != null ? !!row.isRental : isRentalPlate(rpl);
+        var rb = bucket(rpl, rRent);
+        var rStart = Number(row.startOdometer);
+        var curInfo = currentShiftInfo();
+        var curTrk = curInfo && curInfo.trackedMiles != null ? Number(curInfo.trackedMiles) || 0 : 0;
+        if (rb.firstStartOdo == null || rStart < rb.firstStartOdo) rb.firstStartOdo = rStart;
+        rb.trackedMiles = Math.round((rb.trackedMiles + curTrk) * 100) / 100;
+        rb.openShift = { day: d, startOdo: rStart, trackedMiles: round2(curTrk) };
+        if (rb.days.indexOf(d) === -1) rb.days.push(d);
+        rb.shifts.push({ day: d, startOdo: rStart, endOdo: null, odoMiles: null, trackedMiles: round2(curTrk), open: true });
+      }
+    });
+    return Object.keys(byPlate).map(function (k) {
+      var b = byPlate[k];
+      if (b.firstStartOdo != null && b.lastEndOdo != null && b.lastEndOdo >= b.firstStartOdo) {
+        b.totalSpanMiles = Math.round((b.lastEndOdo - b.firstStartOdo) * 10) / 10;
+      }
+      return b;
+    });
+  }
+  function rentalMileageCardHtml() {
+    var list = vehicleMileageSummary().filter(function (v) { return v.isRental; });
+    if (!list.length) return "";
+    return '<div class="card hub-stats" id="rental-mileage-card" style="margin-top:12px">' +
+      '<p class="tag" style="margin:0 0 6px">Rental vehicle mileage</p>' +
+      list.map(function (v) {
+        var range = v.days.length ? (v.days.length === 1 ? v.days[0] : v.days[0] + " – " + v.days[v.days.length - 1]) : "";
+        var odoLine = (v.firstStartOdo != null ? Math.floor(v.firstStartOdo).toLocaleString("en-US") : "—") +
+          " → " + (v.lastEndOdo != null ? Math.floor(v.lastEndOdo).toLocaleString("en-US") : (v.openShift ? "open" : "—"));
+        return '<div style="border-top:1px solid rgba(255,255,255,.12);padding-top:8px;margin-top:8px">' +
+          '<div class="money-row"><strong>Rental · ' + esc(v.plate) + '</strong><span class="fine">' + esc(range) + '</span></div>' +
+          '<div class="money-row"><span>Odometer</span><span>' + esc(odoLine) + '</span></div>' +
+          '<div class="money-row"><span>Exact rental mileage (shifts)</span><strong>' + esc(v.exactOdoMiles.toFixed(1)) + ' mi</strong></div>' +
+          (v.totalSpanMiles != null && v.closedShifts > 1 ? '<div class="money-row"><span>Total odometer span</span><span>' + esc(v.totalSpanMiles.toFixed(1)) + ' mi</span></div>' : '') +
+          '<div class="money-row"><span>App GPS tracked</span><span>' + esc(v.trackedMiles.toFixed(1)) + ' mi</span></div>' +
+          (v.openShift ? '<p class="fine" style="margin:4px 0 0">Active shift open from ' + esc(Math.floor(v.openShift.startOdo).toLocaleString("en-US")) + ' (' + esc(v.openShift.trackedMiles.toFixed(1)) + ' mi GPS so far). Tap Switch vehicle or Log out and enter ending odometer for final exact total.</p>' : '') +
+          '</div>';
+      }).join("") +
+      '</div>';
+  }
+  function openSwitchVehicleFlow() {
+    if (driverMidRide() || driverRideLocked() || qManualBusy() || state.meter) {
+      state.switchVehError = "Finish your current ride before switching vehicles.";
+      render();
+      return;
+    }
+    state.switchVehError = "";
+    state.hubOpen = false;
+    state.hubView = "menu";
+    var row = todayMilesRow();
+    if (row && shiftOpen(row) && !state.milesNeedStart) {
+      state.milesEndPrompt = true;
+      state.milesEndSwitchVehicle = true;
+      state.milesEndError = "";
+      state.milesEndDraft = "";
+      state.milesEndWarnedFor = "";
+      render();
+      return;
+    }
+    render();
+    vehPickOpen(true);
+  }
   /* v2.0i (Harry, non-blocking): the day skip uses SERVER time (Worker /time), not the phone clock; unknown -> no day skip */
   var srvClock = { skew: null, at: 0 };
   function srvNow() { return srvClock.skew != null && Date.now() - srvClock.at < 6 * 3600000 ? Date.now() + srvClock.skew : null; }
@@ -4876,18 +5012,32 @@
     dr().then(function () { return srvClockSync(); }).then(function () { try { if (preTripState().ok) { go(true); return; } } catch (e) {} rest(); }, rest);
   }
   /* v2.0i: login-gate vehicle confirm. Profile car first, other assigned plates, or type a rental plate. */
-  function vehPickOpen() {
+  function vehPickOpen(allowCancel) {
     if (document.getElementById("veh-pick")) return;
     var acc = readDriverAccount() || {}, prof = normalizePlate(acc.carPlate || ""), opts = [];
-    if (prof) opts.push({ plate: prof, name: [acc.carYear, acc.carMake, acc.carModel].filter(Boolean).join(" ") || "My car" });
+    if (prof) opts.push({ plate: prof, name: ([acc.carYear, acc.carMake, acc.carModel].filter(Boolean).join(" ") || "My car") + " (Regular vehicle)" });
     try { var mine = state.vmMine || {}; Object.keys(mine).forEach(function (id) { var v = mine[id] || {}, pl = normalizePlate(v.plate || ""); if (pl && !opts.some(function (o) { return samePlate(o.plate, pl); })) opts.push({ plate: pl, name: [v.year, v.make, v.model].filter(Boolean).join(" ") }); }); } catch (e) {}
     var el = document.createElement("div"); el.id = "veh-pick"; el.setAttribute("role", "dialog");
     el.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px";
-    el.innerHTML = '<div class="card" style="max-width:420px;width:100%;padding:16px"><h3 style="margin:0 0 8px">Which vehicle are you driving?</h3><p class="fine" style="margin:0 0 10px">Confirm before your inspection. Driving a rental or another car? Type its plate.</p>' +
+    el.innerHTML = '<div class="card" style="max-width:420px;width:100%;padding:16px"><h3 style="margin:0 0 8px">Which vehicle are you driving?</h3><p class="fine" style="margin:0 0 10px">Pick your regular vehicle, or enter a rental plate. Rental odometer is tracked separately.</p>' +
       opts.map(function (o) { return '<button type="button" class="btn" data-veh-pick="' + esc(o.plate) + '" style="display:block;width:100%;margin:0 0 8px;text-align:left">' + esc(o.name) + ' \u00b7 ' + esc(o.plate) + "</button>"; }).join("") +
-      '<form id="veh-pick-other" style="margin-top:4px"><input name="plate" placeholder="Other / rental plate" autocapitalize="characters" maxlength="10" style="display:block;width:100%;box-sizing:border-box;margin:0 0 8px"><button class="btn" type="submit" style="display:block;width:100%">Use this plate</button></form><p class="fine" id="veh-pick-msg" style="color:#e5534b;margin:6px 0 0"></p></div>';
-    var done = function (pl, how) { if (!vehPickSet(pl, how)) { el.querySelector("#veh-pick-msg").textContent = "Enter the plate of the vehicle you are driving."; return; } el.remove(); try { render(); } catch (e) {} maybeOpenPreTripGate(); };
-    el.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("[data-veh-pick]"); if (b) done(b.getAttribute("data-veh-pick"), b.getAttribute("data-veh-pick") === prof ? "profile" : "assigned"); });
+      '<form id="veh-pick-other" style="margin-top:4px"><input name="plate" placeholder="Other / rental plate" autocapitalize="characters" maxlength="10" style="display:block;width:100%;box-sizing:border-box;margin:0 0 8px"><button class="btn" type="submit" style="display:block;width:100%">Use this plate</button></form>' +
+      (allowCancel ? '<button type="button" class="btn ghost" id="veh-pick-cancel" style="display:block;width:100%;margin-top:8px">Cancel</button>' : '') +
+      '<p class="fine" id="veh-pick-msg" style="color:#e5534b;margin:6px 0 0"></p></div>';
+    var done = function (pl, how) {
+      if (!vehPickSet(pl, how)) { el.querySelector("#veh-pick-msg").textContent = "Enter the plate of the vehicle you are driving."; return; }
+      state.milesOdoError = ""; state.milesOdoDraft = ""; state.milesOdoHighOk = null;
+      el.remove();
+      try { publishDriverPresence(); } catch (e) {}
+      try { render(); } catch (e) {}
+      maybeOpenPreTripGate();
+    };
+    el.addEventListener("click", function (e) {
+      var cb = e.target.closest && e.target.closest("#veh-pick-cancel");
+      if (cb) { el.remove(); return; }
+      var b = e.target.closest && e.target.closest("[data-veh-pick]");
+      if (b) done(b.getAttribute("data-veh-pick"), b.getAttribute("data-veh-pick") === prof ? "profile" : "assigned");
+    });
     el.querySelector("#veh-pick-other").addEventListener("submit", function (e) { e.preventDefault(); done((el.querySelector("#veh-pick-other input") || {}).value, "other"); });
     document.body.appendChild(el);
   }
@@ -4933,7 +5083,7 @@
     if (!syncOn() || !signedIn()) return Promise.resolve();
     try { dvirOutFlush(); } catch (e) {} /* v2.0m-ed: resend any inspection the server has not confirmed yet */
     var id = encodeURIComponent(driverPresenceId());
-    /* v2.0m-es2: fetch missedPost.json in parallel with dvir.json so a large dvir payload on cellular never leaves a stale missed-inspection popup */
+    /* v2.0m-et: fetch missedPost.json in parallel with dvir.json so a large dvir payload on cellular never leaves a stale missed-inspection popup */
     var pMissed = authFetch(databaseURL() + "/rides/DRVRHSLG/" + id + "/missedPost.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
       try { localStorage.setItem(dlKey("missed"), JSON.stringify(m && typeof m === "object" ? m : {})); } catch (e) {} }).catch(function () {});
     var pDvir = authFetch(databaseURL() + "/rides/DRVRHSLG/" + id + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
@@ -5408,12 +5558,59 @@
     while (vals.length > 1 && vals[0] - vals[1] > ODO_JUMP_MAX) vals.shift();
     return vals[0];
   }
-  function lastKnownOdometer() {
-    var vals = [], map = {}, fix = null, fixDay = "", key = null, srv = serverOdometer();
+  function lastKnownOdometer(plate) {
+    var targetPlate = normalizePlate(plate || activePlate());
+    var isOther = isRentalPlate(targetPlate);
+    var prof = profilePlate();
+    var vals = [], map = {}, fix = null, fixDay = "", key = null, srv = isOther ? null : serverOdometer();
     try { map = readMilesLocal() || {}; } catch (e) {}
-    Object.keys(map).forEach(function (d) { var f = godOdoFix(map[d]); if (f && (!fix || f.at > fix.at)) { fix = f; fixDay = d; } }); /* bz4: newest God correction */
-    Object.keys(map).forEach(function (d) { var rv = rowOdoValues(map[d]); if (fix && d < fixDay) rv = rv.filter(function (v) { return v <= fix.to; }); vals = vals.concat(rv); });
-    try { key = localStorage.getItem("pcs-driver-lastodo-" + driverPresenceId()); } catch (e) {}
+    if (isOther) {
+      Object.keys(map).forEach(function (d) {
+        var r = map[d];
+        if (!r || typeof r !== "object") return;
+        if (r.plate && samePlate(r.plate, targetPlate)) {
+          [r.startOdometer, r.endOdometer].forEach(function (v) { if (v != null && isFinite(Number(v)) && Number(v) > 0) vals.push(Number(v)); });
+        }
+        var sh = r.shifts && typeof r.shifts === "object" ? r.shifts : {};
+        Object.keys(sh).forEach(function (sk) {
+          var x = sh[sk];
+          if (!x || !x.plate || !samePlate(x.plate, targetPlate)) return;
+          [x.startOdo, x.endOdo].forEach(function (v) { if (v != null && isFinite(Number(v)) && Number(v) > 0) vals.push(Number(v)); });
+        });
+      });
+      try { key = localStorage.getItem(lastOdoKeyForPlate(targetPlate)); } catch (e) {}
+      vals.push(key);
+      return pickBelievableOdo(vals, null);
+    }
+    Object.keys(map).forEach(function (d) {
+      var r = map[d];
+      if (!r || typeof r !== "object") return;
+      if (r.isRental || (r.plate && prof && !samePlate(r.plate, prof))) return;
+      var f = godOdoFix(r);
+      if (f && (!fix || f.at > fix.at)) { fix = f; fixDay = d; }
+    }); /* bz4: newest God correction */
+    Object.keys(map).forEach(function (d) {
+      var r = map[d];
+      if (!r || typeof r !== "object") return;
+      var rv = [];
+      var rowIsOther = !!(r.isRental || (r.plate && prof && !samePlate(r.plate, prof)));
+      if (!rowIsOther) {
+        [r.startOdometer, r.endOdometer, r.priorEndOdometer, r.firstStartOdometer].forEach(function (v) {
+          if (v != null && v !== "" && isFinite(Number(v)) && Number(v) > 0) rv.push(Number(v));
+        });
+      }
+      var sh = r.shifts && typeof r.shifts === "object" ? r.shifts : {};
+      Object.keys(sh).forEach(function (sk) {
+        var x = sh[sk];
+        if (!x || x.isRental || (x.plate && prof && !samePlate(x.plate, prof))) return;
+        [x.startOdo, x.endOdo].forEach(function (v) {
+          if (v != null && v !== "" && isFinite(Number(v)) && Number(v) > 0) rv.push(Number(v));
+        });
+      });
+      if (fix && d < fixDay) rv = rv.filter(function (v) { return v <= fix.to; });
+      vals = vals.concat(rv);
+    });
+    try { key = localStorage.getItem(lastOdoKeyForPlate(prof)); } catch (e) {}
     if (fix) { /* bz4: the phone's kept highs (last typed, server max) from before the correction don't count either */
       var top = Math.max.apply(null, vals.concat([fix.to]).map(Number).filter(function (v) { return v > 0 && isFinite(v); }));
       if (Number(key) > top + ODO_JUMP_MAX) key = null;
@@ -5442,14 +5639,15 @@
     if (changed) try { loc.odoFromServer = Date.now(); } catch (e) {}
     return loc;
   }
-  window.__pcsOdo = { pick: function (v, s) { return pickBelievableOdo(v, s); }, merge: function (l, s) { return odoFieldsServerWins(l, s); }, last: function () { return lastKnownOdometer(); }, sanitize: function (r) { return sanitizeMilesOdos(r); } }; /* v2.0m-n test hook */
-  function noteLastOdometer(v) { v = Number(v); if (!(v > 0)) return; try { var k = "pcs-driver-lastodo-" + driverPresenceId(); if (!(Number(localStorage.getItem(k)) >= v)) localStorage.setItem(k, String(v)); } catch (e) {} }
+  window.__pcsOdo = { pick: function (v, s) { return pickBelievableOdo(v, s); }, merge: function (l, s) { return odoFieldsServerWins(l, s); }, last: function (pl) { return lastKnownOdometer(pl); }, sanitize: function (r) { return sanitizeMilesOdos(r); }, isRental: function (pl) { return isRentalPlate(pl); }, summary: function () { return vehicleMileageSummary(); }, note: function (v, pl) { return noteLastOdometer(v, pl); } }; /* v2.0m-et test hooks */
+  function noteLastOdometer(v, plate) { v = Number(v); if (!(v > 0)) return; try { var k = lastOdoKeyForPlate(plate || activePlate()); if (!(Number(localStorage.getItem(k)) >= v)) localStorage.setItem(k, String(v)); } catch (e) {} }
   /* v72u one-time repair: an OPEN shift whose opening odometer is below the last ending odometer (e.g. 0 typed in by mistake)
      takes the last ending odometer instead, unless God mode allowed the lower number. Logged on the row as odoRepaired. */
   function repairLowOpeningOdo() {
     if (ROLE !== "driver" || !signedIn() || odoOverrideActive()) return false;
     var row = todayMilesRow();
     if (!row || !shiftOpen(row)) return false;
+    if (row.isRental || isRentalPlate(row.plate || activePlate())) return false;
     var start = Number(row.startOdometer), fix = Number(row.priorEndOdometer);
     if (!(fix > 0) || !(start < fix)) return false;
     var gfx = godOdoFix(row); if (gfx && fix > gfx.to + ODO_JUMP_MAX) return false; /* bz4 */
@@ -6049,7 +6247,17 @@
 
   function milesTodayHtml() {
     var note = milesFilledNote();
+    var pl = activePlate();
+    var rent = isRentalPlate(pl);
+    var vehLine = pl
+      ? '<div id="active-vehicle-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0">' +
+        '<span class="fine" style="margin:0">Vehicle: <strong>' + esc(pl) + '</strong>' + (rent ? ' <span style="color:#f0d48a">(Rental)</span>' : '') + '</span>' +
+        '<button type="button" class="btn ghost" id="switch-vehicle-btn" style="width:auto;min-height:0;padding:4px 10px;margin:0;font-size:13px">Switch vehicle</button>' +
+        '</div>' +
+        (state.switchVehError ? '<p class="error" role="alert" style="margin:4px 0">' + esc(state.switchVehError) + '</p>' : '')
+      : '';
     return hosHtml() + '<p class="fine" id="miles-today">' + esc(milesTodayLabel()) + "</p>" +
+      vehLine +
       '<p class="fine miles-filled" id="miles-filled"' + (note ? "" : ' style="display:none"') + ">" + esc(note) + "</p>";
   }
 
@@ -6116,6 +6324,8 @@
         shiftStartedAt: Number(sh.shiftStartedAt) || null,
         trackedMiles: round2(sh.trackedMiles),
         filledInMiles: round2(sh.filledInMiles),
+        plate: normalizePlate(sh.plate || row.plate || activePlate()),
+        isRental: sh.isRental != null ? !!sh.isRental : isRentalPlate(sh.plate || row.plate || activePlate()),
         legacy: false
       };
     }
@@ -6134,6 +6344,8 @@
       shiftStartedAt: Number(row.shiftStartAt) || Number(row.startedAt) || null,
       trackedMiles: Math.max(0, round2((Number(row.gpsMiles) || 0) - prior)),
       filledInMiles: Math.max(0, round2((Number(row.filledMiles) || 0) - priorFilled)),
+      plate: normalizePlate(row.plate || activePlate()),
+      isRental: row.isRental != null ? !!row.isRental : isRentalPlate(row.plate || activePlate()),
       legacy: true
     };
   }
@@ -6332,11 +6544,12 @@
   /* v2.0m-ej (Matthew 12/16): "Last logged mileage: 255130" = the app's own last reading (lastKnownOdometer: the previous
      shift's closing odometer, or else the latest logged odometer), plain integer. No reading yet: blank dash, never a guess. */
   function lastLoggedMileageLine() {
-    var v = null;
-    try { v = lastKnownOdometer(); } catch (e) { v = null; }
+    var pl = activePlate(), rent = isRentalPlate(pl), v = null;
+    try { v = lastKnownOdometer(pl); } catch (e) { v = null; }
     v = Number(v);
     var txt = v > 0 && isFinite(v) ? String(Math.floor(v)) : "—";
-    return '<p class="fine" id="miles-last-logged">Last logged mileage: ' + esc(txt) + "</p>";
+    var lbl = rent ? "Last logged mileage (" + pl + " · rental): " : "Last logged mileage: ";
+    return '<p class="fine" id="miles-last-logged">' + esc(lbl + txt) + "</p>";
   }
 
   function milesStartCard() {
@@ -6355,6 +6568,10 @@
     return restNote + (
       '<div class="card miles-gate" id="miles-gate">' +
       '<p class="tag">' + esc(tag) + "</p>" +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px">' +
+      '<span class="fine" style="margin:0">Vehicle: <strong>' + esc(activePlate() || "Not set") + '</strong>' + (isRentalPlate(activePlate()) ? ' <span style="color:#f0d48a">(Rental — separate odometer)</span>' : '') + '</span>' +
+      '<button type="button" class="btn ghost" id="switch-vehicle-btn" style="width:auto;min-height:0;padding:4px 10px;margin:0;font-size:13px">Switch vehicle</button>' +
+      '</div>' +
       '<p class="lede">' + esc(lede) + "</p>" +
       (closed ? lastLoggedMileageLine() : "") + /* v2.0m-ej (Matthew 12/16): "Last logged mileage" under the New shift paragraph */
       (closed && milesTodayTotal() > 0 /* v72y: incl. mileage-only entries (e.g. the 74 mi 4:30-5:50 AM) */
@@ -6378,10 +6595,15 @@
   function milesEndCard() {
     if (!state.milesEndPrompt) return "";
     var endInfo = currentShiftInfo(); /* v64 */
+    var sw = !!state.milesEndSwitchVehicle;
+    var pl = endInfo.plate || activePlate();
     return (
       '<div class="card miles-gate" id="miles-end-gate">' +
-      '<p class="tag">Ending odometer</p>' +
-      '<p class="lede">Enter the odometer reading now to end your shift.</p>' +
+      '<p class="tag">' + (sw ? "Ending odometer — switch vehicle" : "Ending odometer") + "</p>" +
+      '<p class="lede">' + (sw
+        ? "Enter the ending odometer for " + esc(pl || "this vehicle") + " to record exact mileage, then pick your next vehicle."
+        : "Enter the odometer reading now to end your shift.") + "</p>" +
+      (pl ? '<p class="fine">Vehicle: <strong>' + esc(pl) + '</strong>' + (endInfo.isRental ? ' <span style="color:#f0d48a">(Rental)</span>' : '') + '</p>' : '') +
       (endInfo.startOdo != null
         ? '<p class="fine" id="miles-end-info">Starting odometer: ' + esc(endInfo.startOdo.toFixed(1)) +
           " · App tracked this shift: " + esc((Number(endInfo.trackedMiles) || 0).toFixed(1)) + " mi</p>"
@@ -6393,7 +6615,7 @@
       '<p class="error" id="miles-end-error" role="alert">' + esc(state.milesEndError || "") + "</p>" +
       '<div class="row-actions">' +
       '<button class="btn" type="submit"' + (state.milesEndSaving ? " disabled" : "") + ">" +
-      (state.milesEndSaving ? "Saving…" : "Save and log out") + "</button>" +
+      (state.milesEndSaving ? "Saving…" : (sw ? "Save & switch vehicle" : "Save and log out")) + "</button>" +
       '<button class="btn secondary" type="button" id="miles-end-cancel">Cancel</button>' +
       "</div></form></div>"
     );
@@ -19986,6 +20208,7 @@
       "<h2>Home</h2>" +
       '<p class="lede">Keep the map clean. Open today\'s numbers, history, or profile here.</p>' +
       '<button class="btn" type="button" id="hub-today">Today</button>' +
+      '<button class="btn secondary" type="button" id="hub-switch-vehicle">Switch vehicle' + (activePlate() ? ' (' + esc(activePlate()) + (isRentalPlate(activePlate()) ? ' · Rental' : '') + ')' : '') + '</button>' +
       '<button class="btn secondary" type="button" id="hub-history">Earnings & history</button>' +
       '<button class="btn secondary" type="button" id="hub-driverlog">Driver\u2019s Log</button>' + /* v73 */
       '<button class="btn secondary" type="button" id="hub-inspector">Show inspector</button>' + /* v73: today + previous day, full screen */
@@ -20029,7 +20252,8 @@
       (state.commHidden ? "Show commission" : "Hide commission") +
       "</button>" +
       '<p class="fine">Hide when a client is in the car.</p>' +
-      "</div>"
+      "</div>" +
+      rentalMileageCardHtml()
     );
   }
 
@@ -20992,8 +21216,8 @@
     if (milesStartForm && !document.getElementById("miles-stale-end-odo") && !state.milesOdoError) {
       try {
         var dvo = JSON.parse(localStorage.getItem("pcs-dvir-odo") || "null");
-        var accP = (function () { try { return normalizePlate((readDriverAccount() || {}).carPlate || ""); } catch (e) { return ""; } })();
-        if (dvo && Number(dvo.odo) > 0 && Date.now() - Number(dvo.at) <= 30 * 60000 && dvo.driver === driverPresenceId() && (!dvo.plate || !accP || dvo.plate === accP) && state.dvirOdoTried !== dvo.at) {
+        var accP = activePlate();
+        if (dvo && Number(dvo.odo) > 0 && Date.now() - Number(dvo.at) <= 30 * 60000 && dvo.driver === driverPresenceId() && (!dvo.plate || !accP || samePlate(dvo.plate, accP)) && state.dvirOdoTried !== dvo.at) {
           state.dvirOdoTried = dvo.at;
           var oin = document.getElementById("miles-start-odo"); if (oin) { oin.value = String(Math.floor(Number(dvo.odo))); state.milesOdoDraft = oin.value; }
           state.milesOdoFromDvir = true;
@@ -21021,8 +21245,9 @@
           render();
           return;
         }
-        /* v72u (Matthew): never lower than the vehicle's last reading (equal is fine). Only a God-mode override allows it. */
-        var lastOdo = lastKnownOdometer();
+        /* v72u / v2.0m-et (Matthew): never lower than THIS vehicle's last reading (rentals tracked separately). Only a God-mode override allows it. */
+        var curPlate = activePlate(), curRental = isRentalPlate(curPlate);
+        var lastOdo = lastKnownOdometer(curPlate);
         if (lastOdo != null && odo < lastOdo && !odoOverrideActive()) {
           state.milesOdoError = "Odometer can't be lower than your last reading (" + lastOdo.toFixed(1) + "). If the odometer really changed, God mode can allow it.";
           state.milesOdoDraft = raw;
@@ -21071,6 +21296,8 @@
         var keepMiles = Number(prev.gpsMiles) || 0;
         var row = {
           startOdometer: odo,
+          plate: curPlate,
+          isRental: curRental,
           /* Same Chicago day: keep prior GPS total; only logged-out miles were skipped. */
           gpsMiles: keepMiles,
           startedAt: prev.startedAt || now,
@@ -21080,7 +21307,8 @@
           onlineMs: prev.rideAutoShift && Number(prev.shiftStartAt) > 0 && !shiftClosed(prev) ? Number(prev.onlineMs) || 0 : Number(closeOnlineSegment(Object.assign({}, prev), now).onlineMs) || 0,
           shiftStartAt: prev.rideAutoShift && Number(prev.shiftStartAt) > 0 && !shiftClosed(prev) ? Number(prev.shiftStartAt) : now /* r13b: shift began with the ride */
         };
-        if (prev.endOdometer != null) row.priorEndOdometer = prev.endOdometer;
+        var prevSameCar = curRental ? (!!prev.plate && samePlate(prev.plate, curPlate)) : (!prev.isRental && (!prev.plate || !curPlate || samePlate(prev.plate, curPlate)));
+        if (prev.endOdometer != null && prevSameCar) row.priorEndOdometer = prev.endOdometer;
         var washFill = washLogoutEndRec(prev, odo); /* v2.0m-da v3: this opening odometer also ends the shift the car wash auto log-out closed */
         if (washFill) { row.priorEndOdometer = odo; row.washLogout = null; } else { try { washLogoutEndFillEarlier(odo); } catch (eWF) {} }
         /* v71m keep shifts: never drop earlier shifts / the day's first opening odometer on a same-day re-login. */
@@ -21112,8 +21340,8 @@
         state.milesTrackLng = null;
         state.milesTrackAt = 0;
         clearMilesAnchor(); /* v64 */
-        writeShift({ startOdo: odo, shiftStartedAt: now, startDay: milesDay(), trackedMiles: 0, filledInMiles: 0 });
-        noteLastOdometer(odo);
+        writeShift({ startOdo: odo, shiftStartedAt: now, startDay: milesDay(), trackedMiles: 0, filledInMiles: 0, plate: curPlate, isRental: curRental });
+        noteLastOdometer(odo, curPlate);
         state.shiftClosedElsewhere = false; state.shiftClosedElsewhereAt = 0; /* v72v: a fresh shift on this phone */
         clearFreshLogin(); /* v72w */ state.loginGate = false; state.preGateOpenedAt = 0; /* v75u */
         persistMilesRow(row).then(function () {
@@ -21136,7 +21364,8 @@
         if (/[^0-9\s]/.test(String(raw))) { state.milesEndError = "Whole miles only (no decimal point)."; state.milesEndDraft = String(raw).replace(/\..*$/, "").replace(/\D/g, ""); render(); return; } /* v74 */
         /* v64: the ending odometer is required, and can't be below the starting odometer. */
         /* v72v: nor below the last real reading (a start of 0 no longer lets any number through) */
-        var endFloor = 0; try { endFloor = odoOverrideActive() ? 0 : (lastKnownOdometer() || 0); } catch (eF) {}
+        var endInfo0 = currentShiftInfo(); var endPlate = endInfo0.plate || activePlate();
+        var endFloor = 0; try { endFloor = odoOverrideActive() ? 0 : (lastKnownOdometer(endPlate) || 0); } catch (eF) {}
         if (endFloor > 0 && String(raw).trim() !== "" && Number(raw) < endFloor) { state.milesEndError = "Odometer can't be lower than your last reading (" + endFloor.toFixed(1) + ")."; render(); return; }
         if (String(raw).trim() === "") {
           state.milesEndError = "Enter the ending odometer to log out.";
@@ -21175,7 +21404,9 @@
         try { hosLastPush = 0; hosTick(now); hosOnShiftClose(now); } catch (e) {} /* v72r: final HOS segment + mandatory rest */
         closeOnlineSegment(row, now);
         row.endOdometer = odo;
-        noteLastOdometer(odo); /* v72u */
+        row.plate = endPlate;
+        row.isRental = isRentalPlate(endPlate);
+        noteLastOdometer(odo, endPlate); /* v72u / v2.0m-et */
         row.shiftClosed = true;
         row.lastUpdate = now;
         var rec = {
@@ -21186,6 +21417,8 @@
           filledInMiles: round2(info.filledInMiles),
           shiftStartedAt: info.shiftStartedAt || null,
           shiftEndedAt: now,
+          plate: endPlate,
+          isRental: isRentalPlate(endPlate),
           odoWarned: !!warn,
           day: milesDay() /* v72r: shift start day */
         };
@@ -21198,7 +21431,29 @@
         render();
         /* Wait for the save (max 5 s) so signing out can't cut it off. */
         var done = false;
-        var finish = function () { if (done) return; done = true; var go = function () { finishDriverLogout(); }; try { if (vmPopShow("off", odo, go)) return; } catch (e) {} go(); }; /* v2.0m-j: due pop-up every log off, sign-out after it closes */
+        var switching = !!state.milesEndSwitchVehicle;
+        var finish = function () {
+          if (done) return;
+          done = true;
+          if (switching) {
+            state.milesEndPrompt = false;
+            state.milesEndSwitchVehicle = false;
+            state.milesEndSaving = false;
+            state.milesEndError = "";
+            state.milesEndDraft = "";
+            state.milesEndWarnedFor = "";
+            state.milesNeedStart = true;
+            state.milesStartOdo = null;
+            writeShift(null);
+            publishDriverPresence();
+            render();
+            vehPickOpen(true);
+            return;
+          }
+          var go = function () { finishDriverLogout(); };
+          try { if (vmPopShow("off", odo, go)) return; } catch (e) {}
+          go();
+        }; /* v2.0m-j / v2.0m-et */
         persistMilesRow(row).then(finish, finish);
         setTimeout(finish, 5000);
       });
@@ -21207,6 +21462,7 @@
     if (milesEndCancel) {
       milesEndCancel.addEventListener("click", function () {
         state.milesEndPrompt = false;
+        state.milesEndSwitchVehicle = false;
         state.milesEndError = "";
         state.milesEndDraft = "";
         state.milesEndWarnedFor = "";
@@ -21802,6 +22058,11 @@
         render();
       });
     }
+    var hubSwitchVeh = document.getElementById("hub-switch-vehicle");
+    if (hubSwitchVeh) hubSwitchVeh.addEventListener("click", openSwitchVehicleFlow);
+    Array.prototype.forEach.call(document.querySelectorAll("#switch-vehicle-btn"), function (btn) {
+      btn.addEventListener("click", openSwitchVehicleFlow);
+    });
     var hubLog = document.getElementById("hub-driverlog");
     if (hubLog) hubLog.addEventListener("click", function () { openDriverLog("all"); });
     var hubMaint = document.getElementById("hub-maint"); /* v2.0m-b */
@@ -24933,7 +25194,7 @@
     }
     if (t.id === "q-ride-back") { var lo = rideLockRaw(); if (lo && lo.k === "ride") { writeDriverCode(lo.id); state.driverCode = lo.id; state.mode = "driver"; state.screen = "trip"; state.syncStamp = ""; render(); } return; } /* r13b */
     if ((t.id === "q-set-offline" || t.id === "q-set-break") && driverRideLocked()) { qd.brkMsg = RIDE_LOCK_MSG; render(); return; } /* r13 */
-    if (t.id === "q-set-offline") { offlineAsk(); return; } /* v2.0m-es2 (Matthew 12/18): tapping Offline while already Offline opens the full logout prompt directly without going Available first */
+    if (t.id === "q-set-offline") { offlineAsk(); return; } /* v2.0m-et (Matthew 12/18): tapping Offline while already Offline opens the full logout prompt directly without going Available first */
     if (t.id === "q-set-available" && qOffline()) { availFlow(); return; } /* v74b: pre-trip first, then odometer */
     if (t.id === "q-set-available" && dvirBlock()) { /* v73 DVIR: unsafe defect -> God mode must clear it first */
       dvirRefresh().then(function () { if (dvirBlock()) { var bk = dvirBlock(), bl = (bk && bk.blocks || []).map(function (b) { return b.label + (b.why === "photo" ? " (photo waiting for God approval)" : b.why !== "defect" ? " (" + b.why + ")" : ""); }).join(", "); qd.brkMsg = "Unsafe vehicle defect reported" + (bl ? ": " + bl : "") + ". You can\u2019t go Available until God mode clears it." + (bk && bk.rejected ? " God mode rejected the photo: " + bk.rejected.reason + ". Do a new inspection with a new photo." : ""); render(); } else { qd.brkMsg = ""; if (qOffline()) qSetOffline(false); else qSetManualBusy(false); } });
@@ -25012,8 +25273,8 @@
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return false; /* typing */
     if (state.meter) return false; /* metered ride open (running, ended or unpaid) */
     if (driverMidRide()) return false;
-    try { if (driverRideLocked()) return false; } catch (e) {} /* v2.0m-es2: scheduled PCS ride / pickup nav */
-    try { if (qManualBusy()) return false; } catch (e) {} /* v2.0m-es2: manual On a ride (Lyft/Uber/PCS) */
+    try { if (driverRideLocked()) return false; } catch (e) {} /* v2.0m-et: scheduled PCS ride / pickup nav */
+    try { if (qManualBusy()) return false; } catch (e) {} /* v2.0m-et: manual On a ride (Lyft/Uber/PCS) */
     if (state.payConfirm || state.payBusy || state.meterBusy) return false;
     if (ROLE !== "driver" && state.code && /^(requested|accepted|started|arrived)$/.test(String(state.rideStatus || ""))) return false; /* rider with a live ride */
     return true;

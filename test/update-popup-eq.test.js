@@ -1,4 +1,4 @@
-/* v2.0m-es2 (Matthew 12/18): updates must NEVER auto-reload; show Yes / No pop-up.
+/* v2.0m-et (Matthew 12/18): updates must NEVER auto-reload; show Yes / No pop-up.
    Yes reloads immediately; No reveals the dropdown (When I end this ride / When I go on break or clock out / Schedule the update). */
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -110,7 +110,7 @@ function makeDom(remoteVersion, initialState) {
   return { win, doc, byId, replaced, driverState, store };
 }
 
-test("v2.0m-es2: popup starts with Yes/No only (dropdown hidden until No is tapped) and NEVER auto-reloads", async () => {
+test("v2.0m-et: popup starts with Yes/No only (dropdown hidden until No is tapped) and NEVER auto-reloads", async () => {
   const { byId, replaced } = makeDom("v2.0m-er");
   await new Promise((r) => setImmediate(r));
   assert.equal(replaced.length, 0, "must not auto-reload");
@@ -120,7 +120,7 @@ test("v2.0m-es2: popup starts with Yes/No only (dropdown hidden until No is tapp
   assert.equal(byId.get("pcs-update-later-wrap").style.display, "none", "dropdown must stay hidden until No is clicked");
 });
 
-test("v2.0m-es2: tapping Yes updates immediately without showing dropdown", async () => {
+test("v2.0m-et: tapping Yes updates immediately without showing dropdown", async () => {
   const { byId, replaced } = makeDom("v2.0m-er");
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-yes").click();
@@ -128,7 +128,7 @@ test("v2.0m-es2: tapping Yes updates immediately without showing dropdown", asyn
   assert.match(replaced[0], /[?&]pcsv=v2\.0m-er$/);
 });
 
-test("v2.0m-es2: tapping No reveals dropdown; 'When I end this ride' waits until ride ends, then reloads", async () => {
+test("v2.0m-et: tapping No reveals dropdown; 'When I end this ride' waits until ride ends, then reloads", async () => {
   const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: true });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
@@ -146,7 +146,7 @@ test("v2.0m-es2: tapping No reveals dropdown; 'When I end this ride' waits until
   assert.equal(replaced.length, 1);
 });
 
-test("v2.0m-es2: tapping No -> 'When I go on break or clock out' waits until break/offline, then reloads", async () => {
+test("v2.0m-et: tapping No -> 'When I go on break or clock out' waits until break/offline, then reloads", async () => {
   const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: false, onBreak: false, offline: false });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
@@ -158,7 +158,7 @@ test("v2.0m-es2: tapping No -> 'When I go on break or clock out' waits until bre
   assert.equal(replaced.length, 1);
 });
 
-test("v2.0m-es2: tapping No -> 'Schedule the update' waits for scheduled time and never interrupts an active ride", async () => {
+test("v2.0m-et: tapping No -> 'Schedule the update' waits for scheduled time and never interrupts an active ride", async () => {
   const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: true });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
@@ -174,7 +174,7 @@ test("v2.0m-es2: tapping No -> 'Schedule the update' waits for scheduled time an
   assert.equal(replaced.length, 1);
 });
 
-test("v2.0m-es2: app.js exposes pcsUpdateState, guards pcsIdleForReload, and fetches missedPost in parallel", () => {
+test("v2.0m-et: app.js exposes pcsUpdateState, guards pcsIdleForReload, and fetches missedPost in parallel", () => {
   const appJs = fs.readFileSync(path.join(root, "app/app.js"), "utf8");
   const idx = appJs.indexOf("window.pcsIdleForReload = function ()");
   assert.ok(idx > 0);
@@ -187,7 +187,7 @@ test("v2.0m-es2: app.js exposes pcsUpdateState, guards pcsIdleForReload, and fet
   assert.match(appJs.slice(di, di + 1500), /Promise\.all\(\[pMissed, pDvir\]\)/);
 });
 
-test("v2.0m-es2: rider live pin uses Standing Person SVG, 20px bold label, and counter-rotates upright in Heading up", () => {
+test("v2.0m-et: rider live pin uses Standing Person SVG, 20px bold label, and counter-rotates upright in Heading up", () => {
   const appJs = fs.readFileSync(path.join(root, "app/app.js"), "utf8");
   const css = fs.readFileSync(path.join(root, "app/styles.css"), "utf8");
   assert.match(appJs, /NAV_ZOOM = 17;/);
@@ -198,13 +198,13 @@ test("v2.0m-es2: rider live pin uses Standing Person SVG, 20px bold label, and c
   assert.match(css, /\.pin-rider-live \.pin-label[\s\S]*?font-size:\s*20px/);
 });
 
-test("v2.0m-es2: tapping Offline while already Offline opens offlineAsk() directly without going Available", () => {
+test("v2.0m-et: tapping Offline while already Offline opens offlineAsk() directly without going Available", () => {
   const appJs = fs.readFileSync(path.join(root, "app/app.js"), "utf8");
   assert.match(appJs, /if \(t\.id === "q-set-offline"\) \{ offlineAsk\(\); return; \}/);
   assert.match(appJs, /if \(b\.id === "q-off-no"\) \{ if \(qOffline\(\)\) return;/);
 });
 
-test("v2.0m-es2: pre-trip / post-trip inspection shows Last logged mileage from lastKnownOdometer()", () => {
+test("v2.0m-et: pre-trip / post-trip inspection shows Last logged mileage from lastKnownOdometer()", () => {
   const appJs = fs.readFileSync(path.join(root, "app/app.js"), "utf8");
   const dlJs = fs.readFileSync(path.join(root, "app/driverlog.js"), "utf8");
   assert.match(appJs, /lastOdo: \(function \(\) \{ try \{ return lastKnownOdometer\(\); \}/);

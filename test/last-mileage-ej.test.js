@@ -17,7 +17,7 @@ function grab(src, startMarker, endMarker) {
 }
 function line(last) {
   const fn = grab(APP, "  function lastLoggedMileageLine() {", "\n  }\n");
-  const ctx = { lastKnownOdometer: typeof last === "function" ? last : () => last, esc: (s) => String(s) };
+  const ctx = { lastKnownOdometer: typeof last === "function" ? last : () => last, activePlate: () => "", isRentalPlate: () => false, esc: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fn + "\nthis.line = lastLoggedMileageLine;", ctx);
   return ctx.line();
@@ -38,8 +38,8 @@ test("no last reading: blank dash, never a made-up number", function () {
 
 test("the number is the app's own last reading (lastKnownOdometer)", function () {
   const fn = grab(APP, "  function lastLoggedMileageLine() {", "\n  }\n");
-  assert.ok(/lastKnownOdometer\(\)/.test(fn));
-  assert.ok(/function lastKnownOdometer\(\) \{/.test(APP));
+  assert.ok(/lastKnownOdometer\([^)]*\)/.test(fn));
+  assert.ok(/function lastKnownOdometer\([^)]*\) \{/.test(APP));
 });
 
 test("styled like the 'Today so far' line, placed under the paragraph, only on the New shift card", function () {
