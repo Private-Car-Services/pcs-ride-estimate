@@ -3,7 +3,7 @@
    ranks "v2.0b" below "v77.x", so they never offered the update. This decoy reads newer to them (banner + reload); the v2+
    compare ranks every v7x/v9x below v2.x, so current copies ignore it. Not code, never runs: var APP_VERSION = "v99.0" */
 (function () {
-  var APP_VERSION = "v2.0m-es";
+  var APP_VERSION = "v2.0m-es2";
   window.PCS_APP_VERSION = APP_VERSION;
   /* "v72r" -> [72, "r"]; returns <0 if a is older than b. Unknown/missing counts as oldest. */
   /* v2.0a (Harry r2): a first number < 70 is the NEW v2+ line, newer than every v77.x.
@@ -42,31 +42,179 @@
     document.body.appendChild(el);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", addFooter); else addFooter();
-  /* v72s forced update check: on open and whenever the app comes back to the foreground, fetch version.js with no-store.
-     If the server has a different APP_VERSION than this running copy (an old cached copy), show "Update available, tap to
-     reload". It reloads by itself only when the app says it is idle (window.pcsIdleForReload(), e.g. not mid-ride or
-     mid-payment); otherwise it waits for the tap. */
+  /* v2.0m-es2 (Matthew 12/18): NEVER auto-reload on an app update without the driver's choice.
+     Shows a Yes / No pop-up window with a dropdown:
+       - Update now
+       - When I end this ride
+       - When I go on break or clock out
+       - Schedule the update (date/time picker)
+     No dismisses the pop-up for that version and leaves a non-blocking top banner. */
   var src = (document.currentScript && document.currentScript.src) || "";
-  var newer = "", lastCheck = 0;
-  function banner() {
-    if (!document.body || document.getElementById("pcs-update-banner")) return;
-    var b = document.createElement("button");
-    b.id = "pcs-update-banner";
-    b.type = "button";
-    b.textContent = "Update available (" + newer + "), tap to reload";
-    b.style.cssText = "position:fixed;left:8px;right:8px;top:8px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:2147483001;" +
-      "background:#20371d;color:#bef1c6;border:1px solid #bef1c6;border-radius:10px;padding:12px;font:700 15px system-ui,-apple-system,sans-serif;";
-    b.addEventListener("click", reload);
-    document.body.appendChild(b);
+  var PLAN_KEY = "pcs-update-plan";
+  var newer = "", declined = "", lastCheck = 0;
+  function readPlan() {
+    try { var o = JSON.parse(localStorage.getItem(PLAN_KEY) || "null"); return o && typeof o === "object" ? o : null; } catch (e) { return null; }
+  }
+  function savePlan(p) {
+    try { if (p) localStorage.setItem(PLAN_KEY, JSON.stringify(p)); else localStorage.removeItem(PLAN_KEY); } catch (e) {}
+  }
+  (function clearAppliedPlan() {
+    var p = readPlan();
+    if (p && p.version && (APP_VERSION === p.version || window.pcsVersionCmp(APP_VERSION, p.version) > 0)) savePlan(null);
+  })();
+  function driverState() {
+    try { if (typeof window.pcsUpdateState === "function") return window.pcsUpdateState() || {}; } catch (e) {}
+    return { onRide: false, onBreak: false, offline: false, signedIn: true };
+  }
+  function idle() {
+    try { return typeof window.pcsIdleForReload !== "function" || window.pcsIdleForReload() === true; } catch (e) { return false; }
+  }
+  function banner(label) {
+    if (!document.body) return;
+    var b = document.getElementById("pcs-update-banner");
+    if (!b) {
+      b = document.createElement("button");
+      b.id = "pcs-update-banner";
+      b.type = "button";
+      b.style.cssText = "position:fixed;left:8px;right:8px;top:8px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:2147483001;" +
+        "background:#20371d;color:#bef1c6;border:1px solid #bef1c6;border-radius:10px;padding:12px;font:700 15px system-ui,-apple-system,sans-serif;";
+      b.addEventListener("click", reload);
+      document.body.appendChild(b);
+    }
+    b.textContent = label || ("Update available (" + newer + "), tap to update");
+  }
+  function defaultScheduleVal() {
+    var d = new Date(Date.now() + 60 * 60000);
+    function pad(n) { return n < 10 ? "0" + n : String(n); }
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function planBannerLabel(p) {
+    if (!p) return "";
+    if (p.mode === "end_ride") return "Update (" + p.version + ") queued for end of ride — tap to update now";
+    if (p.mode === "break_or_logout") return "Update (" + p.version + ") queued for break / clock-out — tap to update now";
+    if (p.mode === "schedule") return "Update (" + p.version + ") scheduled — tap to update now";
+    return "Update available (" + p.version + "), tap to update";
+  }
+  function checkPlan() {
+    var p = readPlan();
+    if (!p || !p.version || !newer) return false;
+    if (APP_VERSION === p.version || window.pcsVersionCmp(APP_VERSION, p.version) > 0) { savePlan(null); return false; }
+    var st = driverState();
+    if (p.mode === "end_ride" && !st.onRide && idle()) { savePlan(null); reload(); return true; }
+    if (p.mode === "break_or_logout" && (!st.signedIn || st.offline || st.onBreak) && !st.onRide) { savePlan(null); reload(); return true; }
+    if (p.mode === "schedule" && Number(p.at) > 0 && Date.now() >= Number(p.at) && !st.onRide && idle()) { savePlan(null); reload(); return true; }
+    return false;
+  }
+  function showPopup() {
+    if (!document.body || !newer || declined === newer || document.getElementById("pcs-update-popup")) return;
+    var existing = readPlan();
+    if (existing && existing.version === newer) { banner(planBannerLabel(existing)); return; }
+    var w = document.createElement("div");
+    w.id = "pcs-update-popup";
+    w.setAttribute("role", "dialog");
+    w.setAttribute("aria-modal", "true");
+    w.style.cssText = "position:fixed;inset:0;z-index:2147483002;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:16px;";
+    var box = document.createElement("div");
+    box.style.cssText = "background:#111b14;color:#eef7f0;border:2px solid #bef1c6;border-radius:14px;max-width:400px;width:100%;padding:20px;text-align:left;font:16px/1.4 system-ui,-apple-system,sans-serif;";
+    var title = document.createElement("div");
+    title.style.cssText = "font-weight:800;font-size:18px;color:#bef1c6;margin-bottom:6px;text-align:center;";
+    title.textContent = "App Update Available";
+    var msg = document.createElement("div");
+    msg.style.cssText = "margin-bottom:14px;text-align:center;";
+    msg.textContent = "Version " + newer + " is ready. Do you want to update now?";
+    var row = document.createElement("div");
+    row.id = "pcs-update-yn";
+    row.style.cssText = "display:flex;gap:10px;";
+    var yes = document.createElement("button");
+    yes.id = "pcs-update-yes";
+    yes.type = "button";
+    yes.textContent = "Yes";
+    yes.style.cssText = "flex:1;min-height:48px;background:#1e6b3a;color:#fff;border:0;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;cursor:pointer;";
+    yes.addEventListener("click", function () {
+      savePlan(null);
+      if (w.parentNode) w.parentNode.removeChild(w);
+      reload();
+    });
+    var no = document.createElement("button");
+    no.id = "pcs-update-no";
+    no.type = "button";
+    no.textContent = "No";
+    no.style.cssText = "flex:1;min-height:48px;background:#26302a;color:#eef7f0;border:1px solid #6b7f72;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;cursor:pointer;";
+    /* Dropdown section: hidden until the user taps No */
+    var laterWrap = document.createElement("div");
+    laterWrap.id = "pcs-update-later-wrap";
+    laterWrap.style.cssText = "display:none;margin-top:12px;";
+    var laterLabel = document.createElement("div");
+    laterLabel.style.cssText = "font-size:14px;color:#bef1c6;margin-bottom:6px;";
+    laterLabel.textContent = "When should this update install?";
+    var sel = document.createElement("select");
+    sel.id = "pcs-update-when";
+    sel.style.cssText = "width:100%;min-height:46px;padding:10px;border-radius:10px;border:1px solid #6b7f72;background:#1b2920;color:#eef7f0;font:600 15px system-ui,-apple-system,sans-serif;margin-bottom:10px;";
+    [
+      ["end_ride", "When I end this ride"],
+      ["break_or_logout", "When I go on break or clock out"],
+      ["schedule", "Schedule the update"]
+    ].forEach(function (pair) {
+      var o = document.createElement("option");
+      o.value = pair[0];
+      o.textContent = pair[1];
+      sel.appendChild(o);
+    });
+    var dtWrap = document.createElement("div");
+    dtWrap.id = "pcs-update-schedule-wrap";
+    dtWrap.style.cssText = "display:none;margin-bottom:12px;";
+    var dt = document.createElement("input");
+    dt.id = "pcs-update-at";
+    dt.type = "datetime-local";
+    dt.value = defaultScheduleVal();
+    dt.style.cssText = "width:100%;box-sizing:border-box;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid #6b7f72;background:#1b2920;color:#eef7f0;font:600 15px system-ui,-apple-system,sans-serif;";
+    dtWrap.appendChild(dt);
+    sel.addEventListener("change", function () {
+      dtWrap.style.display = sel.value === "schedule" ? "block" : "none";
+    });
+    var saveBtn = document.createElement("button");
+    saveBtn.id = "pcs-update-save";
+    saveBtn.type = "button";
+    saveBtn.textContent = "Save";
+    saveBtn.style.cssText = "width:100%;min-height:48px;background:#1e6b3a;color:#fff;border:0;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;cursor:pointer;";
+    saveBtn.addEventListener("click", function () {
+      var mode = sel.value || "end_ride";
+      var plan = { version: newer, mode: mode };
+      if (mode === "schedule") {
+        var parsed = Date.parse(dt.value || "");
+        plan.at = isFinite(parsed) && parsed > 0 ? parsed : (Date.now() + 60 * 60000);
+      }
+      savePlan(plan);
+      if (w.parentNode) w.parentNode.removeChild(w);
+      banner(planBannerLabel(plan));
+      checkPlan();
+    });
+    no.addEventListener("click", function () {
+      row.style.display = "none";
+      laterWrap.style.display = "block";
+    });
+    laterWrap.appendChild(laterLabel);
+    laterWrap.appendChild(sel);
+    laterWrap.appendChild(dtWrap);
+    laterWrap.appendChild(saveBtn);
+    row.appendChild(yes);
+    row.appendChild(no);
+    box.appendChild(title);
+    box.appendChild(msg);
+    box.appendChild(row);
+    box.appendChild(laterWrap);
+    w.appendChild(box);
+    document.body.appendChild(w);
   }
   function reload() {
     var u = location.href.replace(/([?&])pcsv=[^&#]*/, "$1").replace(/[?&]$/, "");
     location.replace(u + (u.indexOf("?") === -1 ? "?" : "&") + "pcsv=" + encodeURIComponent(newer));
   }
-  function idle() { try { return typeof window.pcsIdleForReload === "function" && window.pcsIdleForReload() === true; } catch (e) { return false; } }
-  function tryAuto() { if (newer && idle()) reload(); }
   function check() {
-    if (!src || !window.fetch || Date.now() - lastCheck < 15000) { tryAuto(); return; }
+    if (!src || !window.fetch || Date.now() - lastCheck < 15000) {
+      if (newer) { if (!checkPlan() && declined !== newer) showPopup(); }
+      return;
+    }
     lastCheck = Date.now();
     fetch(src.replace(/\?.*$/, "") + "?nocache=" + Date.now(), { cache: "no-store" }).then(function (r) { return r.ok ? r.text() : ""; }).then(function (t) {
       var m = /^\s*var APP_VERSION = "([^"]+)"/m.exec(t || "");
@@ -74,15 +222,16 @@
       if (window.pcsVersionCmp(m[1], APP_VERSION) < 0) return; /* never "update" to an older copy from a stale CDN edge */
       newer = m[1];
       window.PCS_UPDATE_AVAILABLE = newer;
-      banner();
-      tryAuto();
+      if (!checkPlan()) showPopup();
     }).catch(function () {});
   }
   window.pcsUpdateCheck = function () { lastCheck = 0; check(); };
+  window.pcsUpdatePlanTick = function () { return checkPlan(); };
   document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") check(); });
   window.addEventListener("pageshow", check);
   window.addEventListener("focus", check);
-  setInterval(function () { if (newer) tryAuto(); else check(); }, 5 * 60000);
+  setInterval(function () { if (newer) checkPlan(); }, 5000);
+  setInterval(function () { if (!newer) check(); }, 5 * 60000);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", check); else check();
   /* v72t: GOOGLE map display everywhere (rider, driver + meter, God). Every OpenStreetMap/CARTO tile layer the apps create is
      swapped for Google roadmap + live traffic tiles (Map Tiles API through the PCS Worker, same server key as Places; the
