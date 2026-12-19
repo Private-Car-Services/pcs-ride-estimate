@@ -1516,12 +1516,18 @@
     return { lat: lat, lng: lng, acc: acc, at: at };
   }
 
+  var RIDER_PERSON_SVG =
+    '<svg class="pin-rider-person" width="38" height="48" viewBox="0 0 42 52" aria-hidden="true">' +
+    '<circle cx="21" cy="10" r="7" fill="#2563eb" stroke="#ffffff" stroke-width="3"/>' +
+    '<path d="M11 23 C11 19 15 17 21 17 C27 17 31 19 31 23 L30 35 L26 35 L25 49 L17 49 L16 35 L12 35 Z" fill="#2563eb" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>' +
+    "</svg>";
+
   function riderLiveIcon(label) {
     return window.L.divIcon({
       className: "pin-icon",
-      html: '<div class="pin-rider-live"><span class="pin-label">' + esc(label || "Rider") + '</span><span class="pin-rider-dot"></span></div>',
-      iconSize: [96, 48],
-      iconAnchor: [48, 37]
+      html: '<div class="pin-rider-live"><span class="pin-label">' + esc(label || "Rider") + '</span><span class="pin-rider-dot">' + RIDER_PERSON_SVG + '</span></div>',
+      iconSize: [180, 96],
+      iconAnchor: [90, 92]
     });
   }
 
@@ -4007,7 +4013,7 @@
     return { now: now, rides: (function () { try { return rtToday(); } catch (e) { return []; } })(), /* v2.0m-q */ track: (function () { try { return trkToday(); } catch (e) { return null; } })(), onPersonal: function (on) { trkSetPersonal(on); }, /* v2.0m-s */ days: Math.max(15, Number(state.dlDays) || 15), snapshots: snaps, more: function (n) { state.dlDays = n; openDriverLog("history:" + (n - 1)); }, currentStatus: cur, currentNote: qOffline() ? "Offline (logged in)" : qOnBreak() ? "On break" : qAutoBreak() ? "Break (auto, available)" : "",
       fluidsDays: (function () { try { return Number(localStorage.getItem("pcs-dvir-fluids-days")) || 7; } catch (e) { return 7; } })(), /* v74: God-editable fluids interval */
       dvirItems: (function () { try { return JSON.parse(localStorage.getItem("pcs-dvir-cfg") || "null"); } catch (e) { return null; } })(), /* God-mode checklist (rides/DVIRCFG) */
-      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, odoCheck: dvirOdoCheck, /* v75u */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
+      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, lastOdo: (function () { try { return lastKnownOdometer(); } catch (e) { return null; } })(), odoCheck: dvirOdoCheck, /* v75u; v2.0m-es2 lastOdo */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
       signOf: function (d) { var l = dlRec("signs")[d], sv = (hist.signs || {})[d]; if (sv && sv.needsSign && !(l && Number(l.at) > Number(sv.editedAt))) return sv; /* v2.0m-bq: God edited the day after this phone's signature */ return l || sv || null; },
       onSign: function (d, rec) { dlPut("signs", d, rec); },
       dvirOf: function (d, k) { var a = dlRec("dvir")[d] || {}, b2 = (hist.dvir || {})[d] || {}; if (b2[k] && b2[k].deleted === true) return null; /* v2.0m-bq: God deleted it */ var r = (b2[k] && b2[k].godOrig ? b2[k] : null) || a[k] || b2[k] || null; /* v2.0m-bq: a God edit wins over this phone's copy */ if (r && b2[k] && b2[k].cleared) r = Object.assign({}, r, { cleared: b2[k].cleared });
@@ -4653,7 +4659,7 @@
     document.body.appendChild(m);
     m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
       m.remove();
-      if (b.id === "q-off-no") { var undoOff = qStatusPaint("q-set-offline"); qAfterPaint(function () { try { goOfflineNow(); } finally { undoOff(); } }); return; } /* v2.0m-dc: Offline shows on the next frame, then the same code runs */ /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
+      if (b.id === "q-off-no") { if (qOffline()) return; var undoOff = qStatusPaint("q-set-offline"); qAfterPaint(function () { try { goOfflineNow(); } finally { undoOff(); } }); return; } /* v2.0m-dc: Offline shows on the next frame, then the same code runs */ /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
       if (OFFLINE_LOGOUT_ASKS_POST) { offlinePostAsk(); return; }
       goOfflineNow(); endOfDay(); });
   }
@@ -4926,11 +4932,14 @@
   function dvirRefresh() {
     if (!syncOn() || !signedIn()) return Promise.resolve();
     try { dvirOutFlush(); } catch (e) {} /* v2.0m-ed: resend any inspection the server has not confirmed yet */
-    return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
+    var id = encodeURIComponent(driverPresenceId());
+    /* v2.0m-es2: fetch missedPost.json in parallel with dvir.json so a large dvir payload on cellular never leaves a stale missed-inspection popup */
+    var pMissed = authFetch(databaseURL() + "/rides/DRVRHSLG/" + id + "/missedPost.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
+      try { localStorage.setItem(dlKey("missed"), JSON.stringify(m && typeof m === "object" ? m : {})); } catch (e) {} }).catch(function () {});
+    var pDvir = authFetch(databaseURL() + "/rides/DRVRHSLG/" + id + "/dvir.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
       if (!o || typeof o !== "object") return; var h = Object.assign({}, hosReadHist()); h.dvir = o; try { localStorage.setItem(hosHistKey(), JSON.stringify(h)); } catch (e) {} /* v2.0m-ei: copy, never edit the shared parsed history */
-    }).catch(function () {}).then(function () { /* v74b: midnight check flags (rides/DRVRHSLG/{id}/missedPost/{day}) */
-      return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/missedPost.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
-        try { localStorage.setItem(dlKey("missed"), JSON.stringify(m && typeof m === "object" ? m : {})); } catch (e) {} }).catch(function () {}); });
+    }).catch(function () {});
+    return Promise.all([pMissed, pDvir]);
   }
   function dlKey(k) { var id = ""; try { id = driverPresenceId(); } catch (e) {} return "pcs-dl-" + k + "-" + id; }
   function dlPts() { try { var a = JSON.parse(localStorage.getItem(dlKey("pts")) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
@@ -23139,10 +23148,12 @@
       var wantR = -Math.round(nav.heading || 0), curR = box.__navRot.deg == null ? wantR : box.__navRot.deg;
       curR += (((wantR - curR) % 360) + 540) % 360 - 180; box.__navRot.deg = curR;
       box.style.transition = "transform .8s linear"; box.style.transform = "rotate(" + curR + "deg)";
+      box.style.setProperty("--pcs-upright", (-curR) + "deg");
       if (box.__navRot.D !== D) { box.__navRot.D = D; try { liveMap.invalidateSize(false); } catch (e) {} }
     }
     if (box.__navRot && !on) {
       box.setAttribute("style", box.__navRot.css); box.__navRot = null;
+      box.style.setProperty("--pcs-upright", "0deg");
       try { liveMap.invalidateSize(false); } catch (e) {}
     }
   }
@@ -24922,7 +24933,7 @@
     }
     if (t.id === "q-ride-back") { var lo = rideLockRaw(); if (lo && lo.k === "ride") { writeDriverCode(lo.id); state.driverCode = lo.id; state.mode = "driver"; state.screen = "trip"; state.syncStamp = ""; render(); } return; } /* r13b */
     if ((t.id === "q-set-offline" || t.id === "q-set-break") && driverRideLocked()) { qd.brkMsg = RIDE_LOCK_MSG; render(); return; } /* r13 */
-    if (t.id === "q-set-offline") { if (!qOffline()) offlineAsk(); return; } /* v74b: "Are you logging out for the day?" */
+    if (t.id === "q-set-offline") { offlineAsk(); return; } /* v2.0m-es2 (Matthew 12/18): tapping Offline while already Offline opens the full logout prompt directly without going Available first */
     if (t.id === "q-set-available" && qOffline()) { availFlow(); return; } /* v74b: pre-trip first, then odometer */
     if (t.id === "q-set-available" && dvirBlock()) { /* v73 DVIR: unsafe defect -> God mode must clear it first */
       dvirRefresh().then(function () { if (dvirBlock()) { var bk = dvirBlock(), bl = (bk && bk.blocks || []).map(function (b) { return b.label + (b.why === "photo" ? " (photo waiting for God approval)" : b.why !== "defect" ? " (" + b.why + ")" : ""); }).join(", "); qd.brkMsg = "Unsafe vehicle defect reported" + (bl ? ": " + bl : "") + ". You can\u2019t go Available until God mode clears it." + (bk && bk.rejected ? " God mode rejected the photo: " + bk.rejected.reason + ". Do a new inspection with a new photo." : ""); render(); } else { qd.brkMsg = ""; if (qOffline()) qSetOffline(false); else qSetManualBusy(false); } });
@@ -25001,9 +25012,19 @@
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return false; /* typing */
     if (state.meter) return false; /* metered ride open (running, ended or unpaid) */
     if (driverMidRide()) return false;
+    try { if (driverRideLocked()) return false; } catch (e) {} /* v2.0m-es2: scheduled PCS ride / pickup nav */
+    try { if (qManualBusy()) return false; } catch (e) {} /* v2.0m-es2: manual On a ride (Lyft/Uber/PCS) */
     if (state.payConfirm || state.payBusy || state.meterBusy) return false;
     if (ROLE !== "driver" && state.code && /^(requested|accepted|started|arrived)$/.test(String(state.rideStatus || ""))) return false; /* rider with a live ride */
     return true;
+  };
+  window.pcsUpdateState = function () {
+    var onRide = false, onBreak = false, offline = false, signed = false;
+    try { signed = !!signedIn(); } catch (e) {}
+    try { onRide = !!(state.meter || driverMidRide() || driverRideLocked() || qManualBusy()); } catch (e) {}
+    try { onBreak = !!(qOnBreak() || qAutoBreak()); } catch (e) {}
+    try { offline = !!qOffline(); } catch (e) {}
+    return { onRide: onRide, onBreak: onBreak, offline: offline, signedIn: signed };
   };
   window.__pcsApp = {
     estimate: estimate, hosRestarts: function (n) { return hosRestarts(n || Date.now()); },

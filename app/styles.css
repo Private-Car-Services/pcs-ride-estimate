@@ -354,33 +354,50 @@ input:focus, select:focus {
 
 /* Rider live GPS pin on driver map */
 .pin-rider-live {
-  width: 96px;
+  width: 180px;
   text-align: center;
   pointer-events: none;
+  transform: rotate(var(--pcs-upright, 0deg));
+  transform-origin: 50% 96%;
+  transition: transform .8s linear;
+  will-change: transform;
 }
 .pin-rider-live .pin-label {
   background: #0b1c33;
   border: 2px solid #f0d48a;
   color: #f0d48a;
+  font-size: 20px;
+  line-height: 1.15;
+  padding: 6px 14px;
+  white-space: nowrap;
   font-weight: 800;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.5);
 }
 .pin-rider-dot {
   position: relative;
-  display: block;
-  width: 18px;
-  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 50px;
   margin: 4px auto 0;
-  border-radius: 50%;
-  background: #2563eb;
-  border: 3px solid #ffffff;
-  box-shadow: 0 0 0 2px #f0d48a, 0 3px 8px rgba(0, 0, 0, 0.45);
+}
+.pin-rider-person {
+  position: relative;
+  z-index: 1;
+  display: block;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
 }
 .pin-rider-dot::after {
   content: "";
   position: absolute;
-  inset: -7px;
+  left: 50%;
+  bottom: -2px;
+  width: 36px;
+  height: 12px;
+  margin-left: -18px;
   border-radius: 50%;
+  background: rgba(37, 99, 235, 0.25);
   border: 2px solid rgba(37, 99, 235, 0.65);
   animation: pcsRiderPulse 1.8s ease-out infinite;
 }

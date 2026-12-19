@@ -182,7 +182,7 @@ test("app.js: native gating, delete button, demo rides flagged and kept off driv
   assert.ok(src.includes("DEMO RIDE — no driver is sent and no card is charged"));
   assert.ok(/remote\.demo\s*=\s*true/.test(src));
   assert.ok(/__pcsRiderHooks\s*=/.test(src));
-  assert.equal(read("app/version.js").match(/^\s*var APP_VERSION = "([^"]+)"/m)[1], "v2.0m-ep");
+  assert.equal(read("app/version.js").match(/^\s*var APP_VERSION = "([^"]+)"/m)[1], "v2.0m-es2");
   const idx = read("app/index.html");
   const at = (s) => idx.indexOf(s);
   for (const s of ["pcs-native.js", "pcs-demo.js", "pcs-account-delete.js"]) assert.ok(at(s) > 0 && at(s) < at("app.js?v="), s + " before app.js");
