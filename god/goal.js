@@ -196,9 +196,9 @@
     kpEl = d; return d; }
   /* v75x (Matthew): cash-register money boxes: digits fill from the cents, 9,6,2,5 -> 96.25; Delete drops the last digit; first key after opening a box starts a new amount */
   function regDp(el) { var r = el && el.getAttribute && el.getAttribute("data-reg"); return r === "3" ? 3 : 2; }
-  function regFmt(v, dp) { dp = dp === 3 ? 3 : 2; var div = dp === 3 ? 1000 : 100, raw = String(v == null ? "" : v).replace(/\D/g, ""), dg = raw.replace(/^0+/, ""); if (!dg) return raw ? (0).toFixed(dp) : ""; if (dg.length > 7) dg = dg.slice(0, 7); return (Number(dg) / div).toFixed(dp); }
+  function regFmt(v, dp) { dp = dp === 3 ? 3 : 2; var div = dp === 3 ? 1000 : 100, raw = String(v == null ? "" : v).replace(/\D/g, ""), dg = raw.replace(/^0+/, ""); if (!dg) return raw ? (0).toFixed(dp) : ""; if (dg.length > 9) dg = dg.slice(0, 9); return (Number(dg) / div).toFixed(dp); }
   function regKey(el, k) { var dp = regDp(el), shown = el.__regFresh ? "" : String(el.value || ""), dg = shown.replace(/\D/g, "").replace(/^0+/, ""); el.__regFresh = false;
-    if (k === "clr" || (k === "bs" && !dg)) dg = ""; else if (k === "bs") dg = dg.slice(0, -1); else if (/^[0-9]$/.test(k)) { if (dg.length < 7) dg += k; } else return;
+    if (k === "clr" || (k === "bs" && !dg)) dg = ""; else if (k === "bs") dg = dg.slice(0, -1); else if (/^[0-9]$/.test(k)) { if (dg.length < 9) dg += k; } else return;
     el.value = regFmt(dg, dp); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {} kpFire(el); }
   if (typeof document !== "undefined") document.addEventListener("input", function (e) { var t = e.target; if (!t || !t.getAttribute || t.__regIn) return; var reg = t.getAttribute("data-reg"); if (reg !== "1" && reg !== "3") return;
     var f = regFmt(t.value, reg === "3" ? 3 : 2); if (t.value !== f) { t.value = f; try { t.setSelectionRange(f.length, f.length); } catch (x) {} } }, true);
