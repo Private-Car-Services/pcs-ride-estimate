@@ -20,11 +20,11 @@ test("v2.0m-ev: pin-float counter-rotates with --pcs-upright around the Leaflet 
   assert.match(appJs, /pinIcon\("Drop-off"/);
 });
 
-test("v2.0m-ev is the cache-busting version on driver, rider, God, and meter pages", () => {
-  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1], "v2.0m-ev");
-  assert.ok(R("app/driver/index.html").includes("styles.css?v=2.0m-ev"));
-  assert.ok(R("app/driver/index.html").includes("version.js?v=2.0m-ev"));
-  assert.ok(R("app/index.html").includes("styles.css?v=2.0m-ev"));
-  assert.ok(R("meter/index.html").includes("styles.css?v=2.0m-ev"));
-  assert.ok(R("god/index.html").includes("version.js?v=2.0m-ev"));
+test("v2.0m-ex is the cache-busting version on driver, rider, God, and meter pages", () => {
+  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1], "v2.0m-ex");
+  assert.ok(R("app/driver/index.html").includes("styles.css?v=2.0m-ex"));
+  assert.ok(R("app/driver/index.html").includes("version.js?v=2.0m-ex"));
+  assert.ok(R("app/index.html").includes("styles.css?v=2.0m-ex"));
+  assert.ok(R("meter/index.html").includes("styles.css?v=2.0m-ex"));
+  assert.ok(R("god/index.html").includes("version.js?v=2.0m-ex"));
 });

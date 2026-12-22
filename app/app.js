@@ -4698,7 +4698,7 @@
   }
   function missedPostDay(soft) { /* v2.0m-dw (Matthew 12/13): a shift still open past midnight is never blocked; soft=true returns that day so he gets the OPTION of its post-trip */
     var mr = {}; try { mr = readMilesLocal() || {}; } catch (e) {}
-    var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); if (p && Number(p.at) >= Number(x.at)) return false;
+    var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); if (p && Number(p.at) > 0 && (Number(p.at) >= Number(x.at) || (!(Number(x.shiftStart) > 0) || Number(p.at) >= Number(x.shiftStart)))) return false; /* v2.0m-ex: a completed post-trip for that day/shift clears a next-morning auto-flag (p.at < x.at); a later shiftStart still needs its own post-trip */
       var open = false; try { var r = mr[d]; open = !!(r && Number(r.shiftStartAt) > 0 && !shiftClosed(r)); } catch (e) {} return soft ? open : !open; }).sort(); return ds[0] || null; }
   function missedInspOffer(md) { /* v2.0m-dw: optional, never during a ride or the meter, once per day per app session */
     try { if (driverMidRide() || meterActive()) return; } catch (e) {}
@@ -4989,8 +4989,32 @@
   function driverFlagMissing(d, post, sessionOnly) {
     if (!syncOn()) return;
     var rec = { at: Date.now(), day: d, driver: driverPresenceId(), missingEndOdometer: !sessionOnly, missingPostTrip: !!post, autoClosed: true, why: sessionOnly ? "left signed in overnight without logging out" : "shift left open overnight; closed by the app" };
-    try { authFetch(databaseURL() + "/rides/DVRMSSNG/" + encodeURIComponent(driverPresenceId() + "_" + d) + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rec) }).catch(function () {}); } catch (e) {}
-    if (post) try { authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/missedPost/" + d + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: rec.at, by: "app v75u" }) }).catch(function () {}); } catch (e) {}
+    var writeMissing = function (flagPost) {
+      rec.missingPostTrip = !!flagPost;
+      try { authFetch(databaseURL() + "/rides/DVRMSSNG/" + encodeURIComponent(driverPresenceId() + "_" + d) + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(rec) }).catch(function () {}); } catch (e) {}
+      if (flagPost) try { authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/missedPost/" + d + ".json", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ at: rec.at, by: "app v75u" }) }).catch(function () {}); } catch (e) {}
+    };
+    if (!post) { writeMissing(false); return; }
+    /* v2.0m-ex: localStorage can miss a post-trip completed on another device. Check Firebase first; if the network fails, keep the old flag write. */
+    var shiftStart = 0;
+    try {
+      var row = (readMilesLocal() || {})[d];
+      if (row && typeof row === "object") {
+        shiftStart = Number(row.shiftStartAt) || 0;
+        if (row.shifts && typeof row.shifts === "object") Object.keys(row.shifts).forEach(function (k) { var n = Number((row.shifts[k] && row.shifts[k].shiftStartedAt) || k) || 0; if (n > shiftStart) shiftStart = n; });
+        if (!(shiftStart > 0)) shiftStart = Number(row.startedAt) || 0;
+      }
+    } catch (e) {}
+    var postOk = function (p) { return !!(p && Number(p.at) > 0 && (!(shiftStart > 0) || Number(p.at) >= shiftStart)); };
+    var rememberPost = function (p) {
+      try { var all = dlRec("dvir"); all[d] = all[d] || {}; if (!all[d].post || !(Number(all[d].post.at) > 0) || Number(p.at) >= Number(all[d].post.at)) all[d].post = p; localStorage.setItem(dlKey("dvir"), JSON.stringify(all)); } catch (e) {}
+    };
+    try {
+      authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/post.json").then(function (r) { return r && r.ok ? r.json() : null; }).then(function (p) {
+        if (postOk(p)) { rememberPost(p); if (sessionOnly) return; writeMissing(false); return; }
+        writeMissing(true);
+      }).catch(function () { writeMissing(true); });
+    } catch (e) { writeMissing(true); }
   }
   /* login / new day: open the pre-trip first instead of a separate opening-odometer prompt */
   function maybeOpenPreTripGate() {
