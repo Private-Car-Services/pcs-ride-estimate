@@ -350,6 +350,12 @@ input:focus, select:focus {
 .pin-float {
   width: 88px;
   text-align: center;
+  /* v2.0m-ev: Pickup / Drop-off / Stop pins stay upright in Heading up, same counter-rotation as the live rider pin.
+     Origin is the Leaflet iconAnchor [44, 44] so the pin stays on the map coordinate while the container turns. */
+  transform: rotate(var(--pcs-upright, 0deg));
+  transform-origin: 44px 44px;
+  transition: transform .8s linear;
+  will-change: transform;
 }
 
 /* Rider live GPS pin on driver map */
