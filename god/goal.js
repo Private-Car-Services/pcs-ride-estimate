@@ -431,8 +431,12 @@
   function r2(n) { return Math.round(n * 100) / 100; }
   /* virtual adjustment entries for calc(); t = today */
   function derived(t) { var out = [], A = D.adj || {}, y = t.slice(0, 4), m = t.slice(0, 7), m1 = m + "-01", y1 = y + "-01-01";
+    var YS0 = D.yearStart, ysOn = !!(YS0 && String(YS0.thru || "").slice(0, 4) === y);
+    /* Per-source YTD still applies with no yearStart. With yearStart, a later set (yThru on/after YS.thru, or applied after YS.at) overrides that source only. s.y === 0 is a real set. */
+    function yOn(s) { if (!s || s.y == null || String(s.yThru || "").slice(0, 4) !== y) return false; if (!ysOn) return true;
+      if (String(s.yThru || "") >= String(YS0.thru || "")) return true; if (s.at != null && YS0.at != null && Number(s.at) > Number(YS0.at)) return true; return false; }
     ADJ.forEach(function (r) { var s = A[akey(r)]; if (!s) return;
-      var Y = !(D.yearStart && String(D.yearStart.thru || "").slice(0, 4) === y) && s.y != null && String(s.yThru || "").slice(0, 4) === y ? Number(s.y) : null, M = s.m != null && s.mMonth === m && !s.migrated ? Number(s.m) : null; /* v76a: a migrated month set mixed old YEAR adjustments dated this month into October - ignore it (year total unchanged, since the year set still covers it) */ if (Y == null && M == null) return;
+      var Y = yOn(s) ? Number(s.y) : null, M = s.m != null && s.mMonth === m && !s.migrated ? Number(s.m) : null; /* v76a: a migrated month set mixed old YEAR adjustments dated this month into October - ignore it (year total unchanged, since the year set still covers it) */ if (Y == null && M == null) return;
       var eY = 0, eM = 0; Object.keys(D.entries).forEach(function (k) { var e = D.entries[k], d = String(e.date || ""); if (e.type === "adjustment" || !inRow(e, r)) return; var a = Number(e.amount) || 0;
         if (Y != null && d.slice(0, 4) === y && d <= s.yThru) eY += a; if (M != null && d.slice(0, 7) === m && d <= s.mThru) eM += a; });
       var mAdj = M != null ? r2(M - eM) : 0, yAdj = Y != null ? r2(Y - eY - (M != null && m1 <= s.yThru ? mAdj : 0)) : 0;
@@ -445,7 +449,13 @@
       out.forEach(function (e) { if (e.scope === "m" && e.date <= YS.thru) { var kk = e.line + (e.tip ? ":tip" : ""); per[kk] = (per[kk] || 0) + e.amount; } }); /* month sets dated inside the start amount */
       var adjOut = {}; Object.keys(per).forEach(function (kk) { if (sp[kk] != null) { adjOut[kk] = Number(sp[kk]) - per[kk]; rest -= Number(sp[kk]); } else rest -= per[kk]; });
       adjOut.oth = (adjOut.oth || 0) + rest; /* anything not split out sits on Other so the year total is exactly the typed amount */
-      Object.keys(adjOut).forEach(function (kk) { var a = r2(adjOut[kk]), pp = kk.split(":"); if (a) out.push({ date: y + "-01-01", line: pp[0], amount: a, tip: pp[1] ? true : undefined, type: "adjustment", scope: "y", virtual: true, ys: true }); }); }
+      Object.keys(adjOut).forEach(function (kk) { var a = r2(adjOut[kk]), pp = kk.split(":"); if (a) out.push({ date: y + "-01-01", line: pp[0], amount: a, tip: pp[1] ? true : undefined, type: "adjustment", scope: "y", virtual: true, ys: true }); });
+      /* Keep yearStart ys amounts intact (Other and untouched sources stay put). Net each overridden source's ys out of its own yAdj so it lands at exactly s.y through yThru. */
+      ADJ.forEach(function (r) { var s = A[akey(r)]; if (!yOn(s)) return; var ysAdj = 0, hit = -1, i, e;
+        for (i = 0; i < out.length; i++) { e = out[i]; if (e.scope !== "y" || e.line !== r[0] || !!e.tip !== !!r[2]) continue; if (e.ys) ysAdj += Number(e.amount) || 0; else if (e.virtual) hit = i; }
+        if (!ysAdj) return; ysAdj = r2(ysAdj);
+        if (hit >= 0) { out[hit].amount = r2(out[hit].amount - ysAdj); if (!out[hit].amount) out.splice(hit, 1); }
+        else { var net = r2(-ysAdj); if (net) out.push({ date: y1, line: r[0], amount: net, tip: r[2] || undefined, type: "adjustment", scope: "y", virtual: true }); } }); }
     return out; }
   function ytdTotal(c, r) { return r[2] ? c.g("y", "tip:" + r[0]) : c.g("y", r[0]) - (r[0] === "pcs" ? c.g("y", "tip:pcs") : 0); }
   function mtd(c, r) { return r[2] ? c.g("m", "tip:" + r[0]) : c.g("m", r[0]) - (r[0] === "pcs" ? c.g("m", "tip:pcs") : 0); }
