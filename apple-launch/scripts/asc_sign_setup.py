@@ -6,6 +6,7 @@ Uses ASC_KEY_ID, ASC_ISSUER_ID, APPLE_TEAM_ID, and a .p8 path. Never logs the
 .p8, JWT, RSA private key, or keychain password.
 
   python3 apple-launch/scripts/asc_sign_setup.py setup --key-path "$KEY"
+  python3 apple-launch/scripts/asc_sign_setup.py patch-pbxproj --pbxproj ios/App/App.xcodeproj/project.pbxproj
   python3 apple-launch/scripts/asc_sign_setup.py cleanup
 """
 from __future__ import print_function
@@ -14,6 +15,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,16 @@ PROFILE_NAME = "PCS Rides App Store CI"
 CERT_TYPE = "IOS_DISTRIBUTION"
 PROFILE_TYPE = "IOS_APP_STORE"
 STATE_NAME = "pcs-asc-sign-state.json"
+SIGN_IDENTITY = "Apple Distribution"
+DEFAULT_PBXPROJ = os.path.join("ios", "App", "App.xcodeproj", "project.pbxproj")
+PBX_ID = r"[A-Fa-f0-9]{24}"
+APP_SIGN_SETTINGS = (
+    ("CODE_SIGN_STYLE", "Manual"),
+    ("DEVELOPMENT_TEAM", None),  # filled from APPLE_TEAM_ID
+    ("CODE_SIGN_IDENTITY", SIGN_IDENTITY),
+    ("CODE_SIGN_IDENTITY[sdk=iphoneos*]", SIGN_IDENTITY),
+    ("PROVISIONING_PROFILE_SPECIFIER", None),  # filled from profile name
+)
 
 
 def die(msg, code=1):
@@ -311,6 +323,186 @@ def setup(key_path):
     print("Temporary keychain ready for manual Apple Distribution signing")
 
 
+def _pbx_quote_key(key):
+    if re.search(r"[^A-Za-z0-9_]", key):
+        return '"%s"' % key
+    return key
+
+
+def _pbx_quote_value(value):
+    if value == "" or re.search(r'[^A-Za-z0-9_./]', value):
+        return '"%s"' % value.replace('"', '\\"')
+    return value
+
+
+def _pbx_object_span(text, obj_id):
+    m = re.search(r"(?m)^[ \t]*%s(?: /\*[^*]*\*/)? = \{" % re.escape(obj_id), text)
+    if not m:
+        return None
+    start = m.end() - 1
+    depth = 0
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return m.start(), i + 1
+    die("Unbalanced braces for pbxproj object %s" % obj_id)
+
+
+def _pbx_find_native_target(text, name):
+    for m in re.finditer(r"(?m)^[ \t]*(%s)(?: /\*[^*]*\*/)? = \{" % PBX_ID, text):
+        span = _pbx_object_span(text, m.group(1))
+        if not span:
+            continue
+        block = text[span[0]:span[1]]
+        isa = re.search(r"isa = ([^;]+);", block)
+        if not isa or isa.group(1).strip() != "PBXNativeTarget":
+            continue
+        if re.search(r"(?m)^[ \t]*name = %s;" % re.escape(name), block):
+            return m.group(1), block
+    return None, None
+
+
+def _pbx_config_ids(text, target_block):
+    m = re.search(r"buildConfigurationList = (%s)" % PBX_ID, target_block)
+    if not m:
+        die("App target is missing buildConfigurationList")
+    span = _pbx_object_span(text, m.group(1))
+    if not span:
+        die("App target buildConfigurationList %s was not found" % m.group(1))
+    list_block = text[span[0]:span[1]]
+    configs = re.search(r"buildConfigurations = \((.*?)\);", list_block, re.S)
+    if not configs:
+        die("App target buildConfigurationList has no buildConfigurations")
+    ids = re.findall(r"(%s)" % PBX_ID, configs.group(1))
+    if not ids:
+        die("App target has no build configurations")
+    return ids
+
+
+def _pbx_upsert_setting(block, key, value):
+    quoted_key = _pbx_quote_key(key)
+    rendered = "%s = %s;" % (quoted_key, _pbx_quote_value(value))
+    pattern = re.compile(
+        r"(?m)^([ \t]*)(?:\"%s\"|%s) = [^;]*;" % (re.escape(key), re.escape(key))
+    )
+    if pattern.search(block):
+        return pattern.sub(lambda m: "%s%s" % (m.group(1), rendered), block, count=1)
+    settings = re.search(r"buildSettings = \{", block)
+    if not settings:
+        die("XCBuildConfiguration is missing buildSettings")
+    insert_at = settings.end()
+    indent_m = re.search(r"\n([ \t]+)\S", block[insert_at:])
+    indent = indent_m.group(1) if indent_m else "\t\t\t\t"
+    return block[:insert_at] + "\n" + indent + rendered + block[insert_at:]
+
+
+def _pbx_patch_target_attributes(text, target_id):
+    attrs = re.search(r"TargetAttributes = \{", text)
+    if not attrs:
+        return text
+    start = attrs.end() - 1
+    depth = 0
+    end = None
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if end is None:
+        die("Unbalanced TargetAttributes in project.pbxproj")
+    block = text[start:end]
+    target = re.search(
+        r"(?m)^([ \t]*)%s = \{" % re.escape(target_id),
+        block,
+    )
+    if not target:
+        return text
+    inner_start = target.end() - 1
+    depth = 0
+    inner_end = None
+    for i in range(inner_start, len(block)):
+        if block[i] == "{":
+            depth += 1
+        elif block[i] == "}":
+            depth -= 1
+            if depth == 0:
+                inner_end = i + 1
+                break
+    if inner_end is None:
+        die("Unbalanced TargetAttributes entry for App target")
+    inner = block[inner_start:inner_end]
+    if re.search(r"ProvisioningStyle = [^;]+;", inner):
+        inner = re.sub(r"ProvisioningStyle = [^;]+;", "ProvisioningStyle = Manual;", inner, count=1)
+    else:
+        indent_m = re.search(r"\n([ \t]+)\S", inner)
+        indent = indent_m.group(1) if indent_m else "\t\t\t\t\t"
+        close_indent_m = re.search(r"\n([ \t]*)\}$", inner)
+        close_indent = close_indent_m.group(1) if close_indent_m else "\t\t\t\t"
+        inner = inner[:-1].rstrip() + "\n" + indent + "ProvisioningStyle = Manual;\n" + close_indent + "}"
+    new_block = block[:inner_start] + inner + block[inner_end:]
+    return text[:start] + new_block + text[end:]
+
+
+def patch_app_pbxproj(pbx_path, team, profile_name):
+    """Set manual App Store signing on the App target only. Never touches Pods."""
+    if not pbx_path:
+        die("project.pbxproj path is missing")
+    resolved = os.path.abspath(pbx_path)
+    if "Pods.xcodeproj" in resolved.replace("\\", "/"):
+        die("Refusing to patch Pods.xcodeproj; App Store signing belongs on the App target only")
+    if not os.path.isfile(resolved):
+        die("project.pbxproj was not found: %s" % pbx_path)
+    team = (team or "").strip()
+    profile_name = (profile_name or "").strip()
+    if not team:
+        die("Missing APPLE_TEAM_ID")
+    if not profile_name:
+        die("Missing provisioning profile name")
+
+    text = open(resolved, encoding="utf-8").read()
+    target_id, target_block = _pbx_find_native_target(text, "App")
+    if not target_id:
+        die("PBXNativeTarget App was not found in %s" % pbx_path)
+
+    values = {
+        "CODE_SIGN_STYLE": "Manual",
+        "DEVELOPMENT_TEAM": team,
+        "CODE_SIGN_IDENTITY": SIGN_IDENTITY,
+        "CODE_SIGN_IDENTITY[sdk=iphoneos*]": SIGN_IDENTITY,
+        "PROVISIONING_PROFILE_SPECIFIER": profile_name,
+    }
+    patched = 0
+    for cfg_id in _pbx_config_ids(text, target_block):
+        span = _pbx_object_span(text, cfg_id)
+        if not span:
+            die("App build configuration %s was not found" % cfg_id)
+        block = text[span[0]:span[1]]
+        if "isa = XCBuildConfiguration;" not in block:
+            die("%s is not an XCBuildConfiguration" % cfg_id)
+        new_block = block
+        for key, _unused in APP_SIGN_SETTINGS:
+            new_block = _pbx_upsert_setting(new_block, key, values[key])
+        if new_block != block:
+            text = text[:span[0]] + new_block + text[span[1]:]
+            patched += 1
+        else:
+            patched += 1
+
+    text = _pbx_patch_target_attributes(text, target_id)
+    open(resolved, "w", encoding="utf-8").write(text)
+    print("Patched App target signing in %s (%d configuration(s), profile %s)" % (
+        pbx_path, patched, profile_name
+    ))
+    return text
+
+
 def cleanup():
     state = load_state()
     keychain = state.get("keychain")
@@ -348,11 +540,16 @@ def cleanup():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["setup", "cleanup"])
+    ap.add_argument("command", choices=["setup", "cleanup", "patch-pbxproj"])
     ap.add_argument("--key-path", default=os.environ.get("ASC_KEY_PATH", ""))
+    ap.add_argument("--pbxproj", default=DEFAULT_PBXPROJ)
+    ap.add_argument("--team", default=os.environ.get("APPLE_TEAM_ID", ""))
+    ap.add_argument("--profile", default=PROFILE_NAME)
     a = ap.parse_args()
     if a.command == "setup":
         setup(a.key_path)
+    elif a.command == "patch-pbxproj":
+        patch_app_pbxproj(a.pbxproj, a.team, a.profile)
     else:
         cleanup()
 
