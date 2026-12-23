@@ -119,3 +119,196 @@ test("rider Info.plist additions declare camera + photo library (sign-up picture
   for (const k of ["NSLocationWhenInUseUsageDescription", "NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "ITSAppUsesNonExemptEncryption"]) assert.ok(x.includes(k), k);
   assert.ok(!/NSLocationAlwaysAndWhenInUseUsageDescription/.test(x), "rider app never asks for background location");
 });
+
+const APP_PBX = `// !$*UTF8*$!
+{
+	objects = {
+		AAA000000000000000000001 /* App */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AAA000000000000000000010 /* Build configuration list for PBXNativeTarget "App" */;
+			name = App;
+			productType = "com.apple.product-type.application";
+		};
+		AAA000000000000000000002 /* AppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AAA000000000000000000020 /* Build configuration list for PBXNativeTarget "AppTests" */;
+			name = AppTests;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		AAA000000000000000000000 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				TargetAttributes = {
+					AAA000000000000000000001 = {
+						CreatedOnToolsVersion = 9.2;
+						ProvisioningStyle = Automatic;
+					};
+					AAA000000000000000000002 = {
+						CreatedOnToolsVersion = 9.2;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = AAA000000000000000000030 /* Build configuration list for PBXProject "App" */;
+			targets = (
+				AAA000000000000000000001 /* App */,
+				AAA000000000000000000002 /* AppTests */,
+			);
+		};
+		AAA000000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsrides.rider;
+			};
+			name = Debug;
+		};
+		AAA000000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+				DEVELOPMENT_TEAM = "";
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsrides.rider;
+			};
+			name = Release;
+		};
+		AAA000000000000000000021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsrides.rider.tests;
+			};
+			name = Debug;
+		};
+		AAA000000000000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = com.pcsrides.rider.tests;
+			};
+			name = Release;
+		};
+		AAA000000000000000000031 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			name = Debug;
+		};
+		AAA000000000000000000032 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			name = Release;
+		};
+		AAA000000000000000000010 /* Build configuration list for PBXNativeTarget "App" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AAA000000000000000000011 /* Debug */,
+				AAA000000000000000000012 /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		AAA000000000000000000020 /* Build configuration list for PBXNativeTarget "AppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AAA000000000000000000021 /* Debug */,
+				AAA000000000000000000022 /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		AAA000000000000000000030 /* Build configuration list for PBXProject "App" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AAA000000000000000000031 /* Debug */,
+				AAA000000000000000000032 /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = AAA000000000000000000000 /* Project object */;
+}
+`;
+
+function pbxObject(text, id) {
+  const start = text.indexOf(id);
+  assert.ok(start >= 0, "pbx object " + id);
+  const brace = text.indexOf("{", start);
+  let depth = 0;
+  for (let i = brace; i < text.length; i++) {
+    if (text[i] === "{") depth += 1;
+    else if (text[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  assert.fail("unbalanced pbx object " + id);
+}
+
+test("asc_sign_setup.py patch-pbxproj: App target only gets manual App Store signing", () => {
+  const dir = tmp();
+  try {
+    const appProj = path.join(dir, "App.xcodeproj");
+    const podsProj = path.join(dir, "Pods.xcodeproj");
+    fs.mkdirSync(appProj); fs.mkdirSync(podsProj);
+    const appPbx = path.join(appProj, "project.pbxproj");
+    const podsPbx = path.join(podsProj, "project.pbxproj");
+    fs.writeFileSync(appPbx, APP_PBX);
+    fs.writeFileSync(podsPbx, APP_PBX.replace(/App/g, "Pods"));
+    const r = spawnSync("python3", [
+      path.join(SCRIPTS, "asc_sign_setup.py"), "patch-pbxproj",
+      "--pbxproj", appPbx, "--team", "TEAMID1234", "--profile", "PCS Rides App Store CI"
+    ], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const patched = fs.readFileSync(appPbx, "utf8");
+    for (const id of ["AAA000000000000000000011", "AAA000000000000000000012"]) {
+      const block = pbxObject(patched, id);
+      assert.match(block, /CODE_SIGN_STYLE = Manual;/);
+      assert.match(block, /DEVELOPMENT_TEAM = TEAMID1234;/);
+      assert.match(block, /CODE_SIGN_IDENTITY = "Apple Distribution";/);
+      assert.match(block, /"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]" = "Apple Distribution";/);
+      assert.match(block, /PROVISIONING_PROFILE_SPECIFIER = "PCS Rides App Store CI";/);
+    }
+    const release = pbxObject(patched, "AAA000000000000000000012");
+    assert.ok(!/iPhone Developer/.test(release), "Release identity is Apple Distribution");
+    for (const id of ["AAA000000000000000000021", "AAA000000000000000000022", "AAA000000000000000000031", "AAA000000000000000000032"]) {
+      const block = pbxObject(patched, id);
+      assert.ok(!/PROVISIONING_PROFILE_SPECIFIER/.test(block), id + " stays without an App Store profile");
+      assert.ok(!/Apple Distribution/.test(block), id + " stays without the App identity");
+    }
+    assert.match(patched, /AAA000000000000000000001 = \{[\s\S]*?ProvisioningStyle = Manual;/);
+    assert.match(patched, /AAA000000000000000000002 = \{[\s\S]*?ProvisioningStyle = Automatic;/);
+    assert.equal(fs.readFileSync(podsPbx, "utf8"), APP_PBX.replace(/App/g, "Pods"), "Pods.xcodeproj is not patched");
+    const again = spawnSync("python3", [
+      path.join(SCRIPTS, "asc_sign_setup.py"), "patch-pbxproj",
+      "--pbxproj", appPbx, "--team", "TEAMID1234", "--profile", "PCS Rides App Store CI"
+    ], { encoding: "utf8" });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(fs.readFileSync(appPbx, "utf8"), patched, "second patch is idempotent");
+    const pods = spawnSync("python3", [
+      path.join(SCRIPTS, "asc_sign_setup.py"), "patch-pbxproj",
+      "--pbxproj", podsPbx, "--team", "TEAMID1234", "--profile", "PCS Rides App Store CI"
+    ], { encoding: "utf8" });
+    assert.equal(pods.status, 1);
+    assert.match(pods.stderr, /Pods\.xcodeproj/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ios-build.yml: xcodebuild archive does not pass PROVISIONING_PROFILE_SPECIFIER globally", () => {
+  const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/ios-build.yml"), "utf8");
+  const signed = wf.slice(wf.indexOf("Signed archive + App Store IPA"));
+  const archiveCmd = signed.slice(signed.indexOf("xcodebuild -workspace"), signed.indexOf("python3 - <<'PY'"));
+  assert.ok(archiveCmd.includes("xcodebuild -workspace"), "signed archive command is present");
+  assert.ok(!/PROVISIONING_PROFILE_SPECIFIER/.test(archiveCmd), "profile specifier stays off the xcodebuild CLI");
+  assert.ok(!/CODE_SIGN_STYLE=Manual/.test(archiveCmd), "manual style is not a global xcodebuild flag");
+  assert.ok(!/CODE_SIGN_IDENTITY=/.test(archiveCmd), "distribution identity is not a global xcodebuild flag");
+  assert.ok(!/DEVELOPMENT_TEAM=/.test(archiveCmd), "team id is not a global xcodebuild flag");
+  assert.ok(/OTHER_CODE_SIGN_FLAGS="--keychain \$PCS_SIGN_KEYCHAIN"/.test(archiveCmd), "archive still uses the temporary keychain");
+  assert.ok(wf.includes("asc_sign_setup.py patch-pbxproj"), "App target project.pbxproj is patched before archive");
+  assert.ok(wf.includes("ExportOptions.plist") && wf.includes("-exportArchive"), "exportArchive + ExportOptions.plist stay in place");
+  assert.ok(/provisioningProfiles/.test(wf) && /PCS Rides App Store CI/.test(wf), "export still names the App Store profile");
+});

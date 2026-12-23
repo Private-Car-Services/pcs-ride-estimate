@@ -213,8 +213,11 @@ test("CI: GitHub Actions signed builds upload to TestFlight; Codemagic publishin
   const up = wf.slice(wf.search(/TestFlight/i));
   assert.ok(/if:\s*\$\{\{\s*inputs\.signed\s*\}\}/.test(up), "upload step runs for signed builds");
   assert.ok(!/if:\s*\$\{\{\s*false\s*\}\}/.test(up), "upload step is no longer hard-disabled");
-  assert.ok(wf.includes("CODE_SIGN_STYLE=Manual") && wf.includes("PCS Rides App Store CI"));
+  assert.ok(wf.includes("PCS Rides App Store CI") && wf.includes("patch-pbxproj"));
   assert.ok(wf.includes("asc_sign_setup.py") && wf.includes("bundle_rider.py") && wf.includes("ios_release_settings.py"));
+  const signed = wf.slice(wf.indexOf("Signed archive + App Store IPA"));
+  const archiveCmd = signed.slice(signed.indexOf("xcodebuild -workspace"), signed.indexOf("python3 - <<'PY'"));
+  assert.ok(!/PROVISIONING_PROFILE_SPECIFIER/.test(archiveCmd), "archive CLI does not force the profile onto CocoaPods targets");
   assert.ok(!/-allowProvisioningUpdates/.test(wf), "archive does not ask Xcode for automatic development signing");
   assert.ok(!/\$\{\{\s*secrets\.[A-Z_]+\s*\}\}[^\n]*echo/.test(wf));
   const cm = read("apple-launch/codemagic.yaml");
