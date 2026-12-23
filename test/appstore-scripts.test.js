@@ -298,6 +298,21 @@ test("asc_sign_setup.py patch-pbxproj: App target only gets manual App Store sig
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("ios-build.yml: macos-26 runner selects Xcode 26 and requires the iOS 26 SDK", () => {
+  const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/ios-build.yml"), "utf8");
+  assert.ok(/runs-on:\s*macos-26/.test(wf), "runner label is macos-26");
+  assert.ok(!/runs-on:\s*macos-15/.test(wf), "macos-15 is no longer used");
+  const checkout = wf.indexOf("actions/checkout@v4");
+  const select = wf.indexOf("Select Xcode 26 and verify iOS 26 SDK");
+  const setupNode = wf.indexOf("actions/setup-node@v4");
+  assert.ok(checkout >= 0 && select > checkout && setupNode > select, "Xcode 26 is selected right after checkout");
+  assert.ok(wf.includes("ls -d /Applications/Xcode*.app"), "prints available Xcode apps");
+  assert.ok(wf.includes("/Applications/Xcode_26") && wf.includes("/Applications/Xcode.app"), "picks Xcode_26*.app or Xcode.app");
+  assert.ok(wf.includes("sudo xcode-select -s"), "switches the active Xcode with xcode-select");
+  assert.ok(wf.includes("xcodebuild -version"), "verifies xcodebuild is 26 or later");
+  assert.ok(wf.includes("xcrun --sdk iphoneos --show-sdk-version"), "verifies the iOS SDK is 26 or later");
+});
+
 test("ios-build.yml: xcodebuild archive does not pass PROVISIONING_PROFILE_SPECIFIER globally", () => {
   const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/ios-build.yml"), "utf8");
   const signed = wf.slice(wf.indexOf("Signed archive + App Store IPA"));

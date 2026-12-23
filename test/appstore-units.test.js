@@ -210,6 +210,10 @@ test("policies: no teen terms, privacy matches the App Store label, deletion exp
 test("CI: GitHub Actions signed builds upload to TestFlight; Codemagic publishing is off; iPhone only", () => {
   const wf = read(".github/workflows/ios-build.yml");
   assert.ok(/workflow_dispatch/.test(wf) && !/\n\s*push:/.test(wf) && !/pull_request/.test(wf), "manual runs only");
+  assert.ok(/runs-on:\s*macos-26/.test(wf), "iOS build uses the macos-26 runner for Xcode 26");
+  assert.ok(!/runs-on:\s*macos-15/.test(wf), "macos-15 default Xcode 16.4 builds with the iOS 18.5 SDK");
+  assert.ok(wf.includes("sudo xcode-select -s") && wf.includes("/Applications/Xcode_26"), "selects the highest Xcode 26 app before building");
+  assert.ok(wf.includes("xcrun --sdk iphoneos --show-sdk-version"), "fails the job unless the iOS SDK is 26 or later");
   const up = wf.slice(wf.search(/TestFlight/i));
   assert.ok(/if:\s*\$\{\{\s*inputs\.signed\s*\}\}/.test(up), "upload step runs for signed builds");
   assert.ok(!/if:\s*\$\{\{\s*false\s*\}\}/.test(up), "upload step is no longer hard-disabled");
