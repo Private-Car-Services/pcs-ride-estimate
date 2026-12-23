@@ -3,8 +3,9 @@
 
   python3 apple-launch/scripts/bundle_rider.py --repo . --app-dir apple-launch/rider
 
-1. Copies the rider site from the repo into <app-dir>/www (fresh): app/ (without the driver app, notes or busy.json),
-   follow/, meter/, policies/. www/index.html opens app/index.html inside the app.
+1. Copies the rider site from the repo into <app-dir>/www (fresh): the public rider estimator
+   (index.html, styles.css, config.js, app.js) plus app/ (without the driver app, notes or busy.json),
+   follow/, meter/, policies/. www/index.html is the public estimator (no login required).
 2. Strips Google Analytics / gtag / Tag Manager from every copied HTML and JS file (none are in the site today; this
    keeps the App Store privacy label "no analytics" true if one is ever added to the web pages).
 3. Rewrites <app-dir>/capacitor.config.json for release: removes server.url (and cleartext) so the app runs the bundled
@@ -14,7 +15,7 @@ Exit code 1 if any check fails."""
 import argparse, hashlib, json, os, re, shutil, subprocess, sys
 
 COPY_DIRS = ["app", "follow", "meter", "policies"]
-COPY_FILES = []
+COPY_FILES = ["index.html", "styles.css", "config.js", "app.js"]
 SKIP_DIRS = {os.path.join("app", "driver")}
 SKIP_FILES = {os.path.join("app", "busy.json")}  # the app reads the live copy (calendar sync updates it all day)
 SKIP_EXT = {".md"}
@@ -24,12 +25,9 @@ GA_PATTERNS = [
     re.compile(r"<noscript>(?:(?!</noscript>).)*googletagmanager(?:(?!</noscript>).)*</noscript>\s*", re.I | re.S),
 ]
 GA_LEFT = re.compile(r"googletagmanager\.com|google-analytics\.com|\bgtag\s*\(", re.I)
-REQUIRED = ["app/index.html", "app/app.js", "app/pcs-native.js", "app/pcs-demo.js", "app/pcs-account-delete.js",
+REQUIRED = ["index.html", "styles.css", "config.js", "app.js",
+            "app/index.html", "app/app.js", "app/pcs-native.js", "app/pcs-demo.js", "app/pcs-account-delete.js",
             "app/signup/index.html", "app/policies/index.html", "policies/index.html", "follow/index.html", "meter/index.html", "app/qrcode.js"]
-INDEX = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="refresh" content="0;url=app/index.html"><title>PCS Rides</title><style>body{margin:0;background:#0b1c33}</style></head>
-<body><script>location.replace("app/index.html");</script></body></html>
-"""
 
 def strip_ga(text):
     n = 0
@@ -43,7 +41,11 @@ def copy_site(repo, www):
     def take(rel):
         nonlocal stripped
         src, dst = os.path.join(repo, rel), os.path.join(www, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.isfile(src):
+            raise SystemExit("missing source file " + rel)
+        parent = os.path.dirname(dst)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         if rel.endswith((".html", ".js")):
             t = open(src, encoding="utf-8").read()
             t, k = strip_ga(t)
@@ -63,8 +65,6 @@ def copy_site(repo, www):
                 take(rel)
     for f in COPY_FILES:
         take(f)
-    open(os.path.join(www, "index.html"), "w", encoding="utf-8").write(INDEX)
-    copied.append("index.html")
     return copied, stripped
 
 def release_config(app_dir):
@@ -102,6 +102,11 @@ def check(www, cfg):
     for s in ("pcs-native.js", "pcs-demo.js", "pcs-account-delete.js"):
         if s not in idx or idx.index(s) > idx.find("app.js?v="):
             errs.append(s + " must load before app.js in app/index.html")
+    root = open(os.path.join(www, "index.html"), encoding="utf-8").read() if os.path.isfile(os.path.join(www, "index.html")) else ""
+    if "Get a ride estimate" not in root:
+        errs.append("www/index.html is not the public rider estimator")
+    if 'location.replace("app/index.html")' in root:
+        errs.append("www/index.html still redirects to the login app")
     return errs
 
 def main():
