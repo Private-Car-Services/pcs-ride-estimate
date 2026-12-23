@@ -17,6 +17,7 @@ test("bundle_rider.py: rider site copied, driver app left out, GA stripped, serv
   const dir = tmp();
   try {
     for (const d of ["app", "follow", "meter", "policies", "apple-launch"]) copyTree(path.join(ROOT, d), path.join(dir, d));
+    for (const f of ["index.html", "styles.css", "config.js", "app.js"]) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
     const meter = path.join(dir, "meter", "index.html");
     const ga = '<script async src="https://www.googletagmanager.com/gtag/js?id=G-TEST123"></script>\n' +
       "<script>window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', 'G-TEST123');</script>\n";
@@ -25,9 +26,12 @@ test("bundle_rider.py: rider site copied, driver app left out, GA stripped, serv
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /analytics blocks removed: 2/);
     const www = path.join(dir, "apple-launch/rider/www");
-    for (const f of ["index.html", "app/index.html", "app/app.js", "app/pcs-native.js", "app/pcs-demo.js", "app/pcs-account-delete.js", "app/qrcode.js", "app/policies/index.html", "policies/index.html", "app/signup/index.html", "follow/index.html", "meter/index.html", "BUILD-INFO.json"]) {
+    for (const f of ["index.html", "styles.css", "config.js", "app.js", "app/index.html", "app/app.js", "app/pcs-native.js", "app/pcs-demo.js", "app/pcs-account-delete.js", "app/qrcode.js", "app/policies/index.html", "policies/index.html", "app/signup/index.html", "follow/index.html", "meter/index.html", "BUILD-INFO.json"]) {
       assert.ok(fs.existsSync(path.join(www, f)), "bundled " + f);
     }
+    const rootIndex = fs.readFileSync(path.join(www, "index.html"), "utf8");
+    assert.ok(/Get a ride estimate/.test(rootIndex), "bundled app opens the public rider estimator");
+    assert.ok(!/location\.replace\("app\/index\.html"\)/.test(rootIndex), "no redirect to the login app");
     assert.ok(!fs.existsSync(path.join(www, "app/driver")), "driver app not in the rider app");
     assert.ok(!fs.existsSync(path.join(www, "app/busy.json")));
     const m = fs.readFileSync(path.join(www, "meter/index.html"), "utf8");

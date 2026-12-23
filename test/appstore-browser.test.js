@@ -66,6 +66,7 @@ const mainText = "(document.querySelector('main')||document.body).innerText";
 test("native review build: demo rider books a simulated test ride, then deletes the account", { skip: !HAS_CHROME && "google-chrome not installed", timeout: 150000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcs-appstore-native-"));
   for (const d of ["app", "follow", "meter", "policies", "apple-launch"]) fs.cpSync(path.join(ROOT, d), path.join(dir, d), { recursive: true, filter: (p) => !/[\\/]rider[\\/](www|ios)$/.test(p) });
+  for (const f of ["index.html", "styles.css", "config.js", "app.js"]) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   const r = spawnSync("python3", [path.join(dir, "apple-launch/scripts/bundle_rider.py"), "--repo", dir, "--app-dir", path.join(dir, "apple-launch/rider")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const b = await launch(8871, path.join(dir, "apple-launch/rider/www"));
@@ -77,6 +78,8 @@ test("native review build: demo rider books a simulated test ride, then deletes 
     });
     await b.s("Page.addScriptToEvaluateOnNewDocument", { source: "window.Capacitor={isNativePlatform:function(){return true},Plugins:{}};" });
     await b.s("Page.navigate", { url: "http://127.0.0.1:8871/index.html" });
+    assert.ok(await b.until("/Get a ride estimate/.test(document.body.innerText)", 15000), "public rider estimator");
+    await b.s("Page.navigate", { url: "http://127.0.0.1:8871/app/index.html" });
     assert.ok(await b.until("!!document.getElementById('login-form')", 15000), "login screen");
     const login = await b.evaluate("document.body.innerText");
     assert.ok(!/starter/i.test(login) && !(await b.evaluate("!!document.querySelector('.starter-flag')")), "no Starter label in the app");
@@ -140,6 +143,7 @@ test("native review build: demo rider books a simulated test ride, then deletes 
 
 function bundleTo(dir) {
   for (const d of ["app", "follow", "meter", "policies", "apple-launch"]) fs.cpSync(path.join(ROOT, d), path.join(dir, d), { recursive: true, filter: (p) => !/[\\/]rider[\\/](www|ios)$/.test(p) });
+  for (const f of ["index.html", "styles.css", "config.js", "app.js"]) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   const r = spawnSync("python3", [path.join(dir, "apple-launch/scripts/bundle_rider.py"), "--repo", dir, "--app-dir", path.join(dir, "apple-launch/rider")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return path.join(dir, "apple-launch/rider/www");

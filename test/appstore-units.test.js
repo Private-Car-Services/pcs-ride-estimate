@@ -207,12 +207,15 @@ test("policies: no teen terms, privacy matches the App Store label, deletion exp
   assert.ok(/policies/.test(listing));
 });
 
-test("CI: GitHub Actions never uploads to Apple; Codemagic publishing is off; iPhone only", () => {
+test("CI: GitHub Actions signed builds upload to TestFlight; Codemagic publishing is off; iPhone only", () => {
   const wf = read(".github/workflows/ios-build.yml");
   assert.ok(/workflow_dispatch/.test(wf) && !/\n\s*push:/.test(wf) && !/pull_request/.test(wf), "manual runs only");
   const up = wf.slice(wf.search(/TestFlight/i));
-  assert.ok(/if:\s*\$\{\{\s*false\s*\}\}/.test(up), "upload step is disabled");
-  assert.ok(wf.includes("bundle_rider.py") && wf.includes("ios_release_settings.py"));
+  assert.ok(/if:\s*\$\{\{\s*inputs\.signed\s*\}\}/.test(up), "upload step runs for signed builds");
+  assert.ok(!/if:\s*\$\{\{\s*false\s*\}\}/.test(up), "upload step is no longer hard-disabled");
+  assert.ok(wf.includes("CODE_SIGN_STYLE=Manual") && wf.includes("PCS Rides App Store CI"));
+  assert.ok(wf.includes("asc_sign_setup.py") && wf.includes("bundle_rider.py") && wf.includes("ios_release_settings.py"));
+  assert.ok(!/-allowProvisioningUpdates/.test(wf), "archive does not ask Xcode for automatic development signing");
   assert.ok(!/\$\{\{\s*secrets\.[A-Z_]+\s*\}\}[^\n]*echo/.test(wf));
   const cm = read("apple-launch/codemagic.yaml");
   assert.ok(!/^\s*publishing:/m.test(cm), "codemagic publishing block stays commented out");

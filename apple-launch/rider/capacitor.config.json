@@ -1,3 +1,3 @@
 { "appId":"com.pcsrides.rider","appName":"PCS Rides","webDir":"www",
-  "server":{"url":"https://private-car-services.github.io/pcs-ride-estimate/app/","allowNavigation":["private-car-services.github.io","*.firebaseio.com","*.workers.dev","*.squareup.com","www.pcsrides.com"]},
+  "server":{"url":"https://private-car-services.github.io/pcs-ride-estimate/","allowNavigation":["private-car-services.github.io","*.firebaseio.com","*.workers.dev","*.squareup.com","www.pcsrides.com"]},
   "plugins":{"SplashScreen":{"backgroundColor":"#193819","launchShowDuration":1200}} }
