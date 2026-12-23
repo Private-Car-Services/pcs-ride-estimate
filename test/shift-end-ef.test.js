@@ -306,8 +306,8 @@ test("(c) a regular (not late) post-trip, a future stop time, or an unknown shif
 
 test("version bumped to v2.0m-ef (or later) in version.js and both index.html files", function () {
   const r = function (p) { return fs.readFileSync(path.join(__dirname, "..", p), "utf8"); };
-  assert.ok(/APP_VERSION = "v2\.0m-e[f-z]"/.test(r("app/version.js")));
-  assert.ok(/version\.js\?v=2\.0m-e[f-z]/.test(r("app/index.html")) && /app\.js\?v=2\.0m-e[f-z]/.test(r("app/index.html")));
+  assert.ok(/APP_VERSION = "v3\.0"/.test(r("app/version.js")));
+  assert.ok(/version\.js\?v=v3\.0/.test(r("app/index.html")) && /app\.js\?v=v3\.0/.test(r("app/index.html")));
   assert.ok(/version\.js\?v=2\.0m-e[f-z]/.test(r("app/driver/index.html")) && /app\.js\?v=2\.0m-e[f-z]/.test(r("app/driver/index.html")));
   assert.ok(!/v2\.0m-ee"/.test(r("app/version.js")));
 });

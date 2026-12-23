@@ -626,8 +626,9 @@ test("Google gives no side for a merge or exit: the arrow follows the bend of th
 
 test("version bumped to v2.0m-eh (or later) in version.js and every page that loads a changed file", function () {
   const r = function (p) { return fs.readFileSync(path.join(__dirname, "..", p), "utf8"); };
-  assert.ok(/APP_VERSION = "v2\.0m-e[h-z]"/.test(r("app/version.js")));
-  ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = r(p); assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(h) && /app\.js\?v=2\.0m-e[h-z]/.test(h), p); });
+  assert.ok(/APP_VERSION = "v3\.0"/.test(r("app/version.js")));
+  const rider = r("app/index.html"); assert.ok(/version\.js\?v=v3\.0/.test(rider) && /app\.js\?v=v3\.0/.test(rider), "app/index.html");
+  const driver = r("app/driver/index.html"); assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(driver) && /app\.js\?v=2\.0m-e[h-z]/.test(driver), "app/driver/index.html");
   assert.ok(/version\.js\?v=2\.0m-e[h-z]/.test(r("god/index.html")));
 });
 
