@@ -19,11 +19,15 @@
       <div class="brand">
         <h1>Private Car Services</h1>
       </div>
-      <p class="starter-flag">Starter</p>
+      <div class="top-actions" style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto">
+        <a class="back-link" id="estimate-back" href="../../index.html">Ride estimate</a>
+        <p class="starter-flag">Starter</p>
+      </div>
     </header>
     <main id="signup-main">
       <h2>Create an account</h2>
       <p class="lede">Invitation sign-up. This phone keeps the account. Nothing is charged.</p>
+      <p class="fine"><a class="back-link" id="signup-estimate-link" href="../../index.html">Back to ride estimate</a> · <a class="back-link" id="signup-signin-link" href="../index.html">Sign In</a></p>
       <p class="fine"><a class="back-link" id="mission-link" href="#mission-copy" aria-expanded="false">Mission</a></p>
       <div id="mission-copy" hidden>
         <p class="lede">Our private car services ensure you reach your destination on time, every time. With a focus on punctuality and dependability, you can trust us to get you where you need to go without the stress. All our drivers are highly trained professionals who prioritize your safety and comfort. With extensive knowledge of the local area, they provide a smooth and enjoyable ride tailored to your needs. Travel in style and comfort with our fleet of clean, well-maintained vehicles. Each ride is designed to provide a relaxing atmosphere, making your journey as pleasant as possible. Whether you need a ride for a few hours or a full day, our flexible booking options cater to your schedule. Enjoy the convenience of door-to-door service that fits your lifestyle.</p>
@@ -58,6 +62,11 @@
         <button class="btn" type="submit" id="save-account" disabled>Save account</button>
       </form>
     </main>
+    <footer class="app-foot" style="text-align:center;padding:14px 12px 22px;font-size:14px">
+      <a id="footer-estimate" href="../../index.html" style="color:#f0d48a;text-decoration:underline">Ride estimate</a>
+      ·
+      <a id="footer-signin" href="../index.html" style="color:#f0d48a;text-decoration:underline">Sign In</a>
+    </footer>
   </div>
   <script src="../pcs-native.js?v=2.0m-el"></script>
   <script>
