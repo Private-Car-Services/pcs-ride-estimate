@@ -136,7 +136,7 @@ test("version.js and follow-live.js carry the identical shield", function () {
 
 test("the update check still reads the new APP_VERSION from version.js (first var APP_VERSION match)", function () {
   const m = /^\s*var APP_VERSION = "([^"]+)"/m.exec(VERSION_JS);
-  assert.ok(/^v2\.0m-e[g-z]$/.test(m[1]), m[1]);
+  assert.equal(m[1], "v3.0");
   assert.equal((VERSION_JS.match(/^\s*var APP_VERSION =/gm) || []).length, 1);
 });
 
@@ -196,8 +196,9 @@ test("nothing was removed: the old redraw bodies, binders and the payments sig c
 });
 
 test("version v2.0m-eg (or later) is in version.js and every page that loads a changed file", function () {
-  assert.ok(/APP_VERSION = "v2\.0m-e[g-z]"/.test(VERSION_JS));
-  ["app/index.html", "app/driver/index.html"].forEach(function (p) { const h = R(p); assert.ok(/version\.js\?v=2\.0m-e[g-z]/.test(h) && /app\.js\?v=2\.0m-e[g-z]/.test(h), p); });
+  assert.ok(/APP_VERSION = "v3\.0"/.test(VERSION_JS));
+  const rider = R("app/index.html"); assert.ok(/version\.js\?v=v3\.0/.test(rider) && /app\.js\?v=v3\.0/.test(rider), "app/index.html");
+  const driver = R("app/driver/index.html"); assert.ok(/version\.js\?v=2\.0m-e[g-z]/.test(driver) && /app\.js\?v=2\.0m-e[g-z]/.test(driver), "app/driver/index.html");
   const g = R("god/index.html"); assert.ok(/version\.js\?v=2\.0m-e[g-z]/.test(g) && /god\.js\?v=2\.0m-e[g-z]/.test(g));
   assert.ok(/follow-live\.js\?v=2\.0m-e[g-z]/.test(R("follow/index.html")));
   assert.ok(!/2\.0m-ef/.test(R("app/index.html")) && !/2\.0m-ef/.test(R("app/driver/index.html")));
