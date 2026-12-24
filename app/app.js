@@ -2929,6 +2929,7 @@
     driverLocAt: 0,
     driverPresence: null,
     gpsAt: 0,
+    gpsErr: "",
     riderView: "home",
     driverNotice: "",
     date: "",
@@ -6226,8 +6227,9 @@
     var gpsBad = hosGpsStale();
     qd.gapConfirm = null; /* v2.0l item 8: the gap question pop-up is gone */
     return '<div id="hos-box">' + hosClocksHtml(h) + '<p class="fine" id="hos-counter" style="background:#20371d;color:#cdeccd;border-radius:8px;padding:3px 8px;margin:0 0 4px">Driving ' + esc(hosFmt(h.driveMs)) + " · on duty " + esc(hosFmt(h.shiftMs)) + " · cycle " + esc(hosFmt(h.cycleMs)) + " used</p>" + banner +
-      (gpsBad ? '<p id="gps-health-banner" role="alert" style="background:#b91c1c;color:#fff;font-weight:700;padding:8px 10px;border-radius:8px;margin:6px 0">GPS not reporting for ' +
-        esc(String(Math.floor(gpsBad / 60000))) + " min. Set Location for this app to \u201cAlways\u201d (Settings \u203a Privacy \u203a Location Services) and keep the app open, so your driving time and miles are counted.</p>" : "") + "</div>";
+      (gpsBad ? '<div id="gps-health-banner" role="alert" style="background:#b91c1c;color:#fff;font-weight:700;padding:8px 10px;border-radius:8px;margin:6px 0">GPS not reporting for ' +
+        esc(String(Math.floor(gpsBad / 60000))) + " min. Set Location for this app to \u201cAlways\u201d (Settings \u203a Privacy \u203a Location Services) and keep the app open, so your driving time and miles are counted." +
+        gpsReconnectBtnHtml() + "</div>" : "") + "</div>";
   }
   function hosCheck() {
     if (ROLE !== "driver" || !signedIn()) return;
@@ -19037,7 +19039,7 @@
       "</div>" + /* v2.0d.5 r3 (Matthew iPad 712px): the caption sat inside the map under Full screen; now below the map, never over its buttons,
          and only on a ride started as Metered (a scheduled / invoiced ride also runs a trip session but is not metered) */
       (meterShown(state.meter) ? '<p class="map-caption meter-map-caption" id="meter-map-caption">' + (meterKindOf(state.meter) === "comparison" ? "You · comparison ride" : "You · metered ride") /* v2.0m-g */ + "</p>" : "") + meterEstLineHtml() + "</div></div>" + /* v72u: estimate under the map during the ride too */
-      (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>') +
+      (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>' + gpsReconnectBtnHtml()) +
       bgGpsTipCard()
     );
   }
@@ -20457,7 +20459,7 @@
           '<div id="live-map" role="img" aria-label="Map showing where you are"></div>' +
           '<p class="map-caption">You are here</p>' +
           "</div>" +
-          (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>') +
+          (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>' + gpsReconnectBtnHtml()) +
           scheduledRidesCard() /* v75h: assigned rides show on Home right away; v75y/v76a: below the map */
         )
         : (
@@ -20475,7 +20477,7 @@
           '<div id="live-map" role="img" aria-label="Open ride requests map"></div>' +
           '<p class="map-caption">You and open rider pickups</p>' +
           "</div>" +
-          (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>') +
+          (isFinite(state.hereLat) ? "" : '<p class="fine">Allow location so the map can show where you are.</p>' + gpsReconnectBtnHtml()) +
           scheduledRidesCard() /* v75y (Matthew, live): map at the top, scheduled rides in a collapsible section below it */
         ))
     );
@@ -24057,6 +24059,7 @@
   function onGpsFix(pos) {
     var gpsArrived = Date.now(); /* v2.0m-dh: when this fix reached the app (for the GPS timing log) */
     if (!pos || !pos.coords) return;
+    state.gpsErr = "";
     var first = !isFinite(state.hereLat);
     state.hereLat = pos.coords.latitude;
     state.hereLng = pos.coords.longitude;
@@ -24170,13 +24173,42 @@
     if (typeof document !== "undefined" && document.visibilityState === "hidden") out.push("app_hidden");
     return out;
   }
+  function gpsReconnectBtnHtml() {
+    return '<button type="button" class="btn" id="gps-reconnect-btn">Reconnect GPS</button>';
+  }
+  function onGpsErr(err) {
+    state.gpsErr = (err && err.code === 1) ? "denied" : (err && err.code === 2) ? "unavailable" : (err && err.code === 3) ? "timeout" : "error";
+    /* Drop a dead watch so the next followGps() / navResume() / visibilitychange starts a fresh one. */
+    try { if (state.gpsWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(state.gpsWatch); } catch (e) {}
+    state.gpsWatch = null;
+  }
+  function reconnectGps() {
+    try { if (state.gpsWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(state.gpsWatch); } catch (e) {}
+    state.gpsWatch = null;
+    state.gpsErr = "";
+    /* Stay inside the click gesture: iPadOS Home Screen PWAs only re-prompt / restart GPS from a user tap. */
+    try {
+      if (navigator.geolocation) navigator.geolocation.getCurrentPosition(onGpsFix, onGpsErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+    } catch (e) {}
+    followGps();
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t) return;
+      if (t.id !== "gps-reconnect-btn" && !(t.closest && t.closest("#gps-reconnect-btn"))) return;
+      try { e.preventDefault(); } catch (err) {}
+      reconnectGps();
+    });
+  }
+
   function nudgeGps() {
     if (!navigator.geolocation || ROLE !== "driver" || !signedIn()) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     var now = Date.now();
     if (now - lastGpsPollAt < 3500) return;
     lastGpsPollAt = now;
-    navigator.geolocation.getCurrentPosition(onGpsFix, function () {}, {
+    navigator.geolocation.getCurrentPosition(onGpsFix, onGpsErr, {
       enableHighAccuracy: true,
       maximumAge: 0,
       timeout: 8000
@@ -24187,7 +24219,7 @@
     try { nativeGpsStart(); } catch (e) {}
     if (!navigator.geolocation) return;
     if (!state.gpsWatch) {
-      state.gpsWatch = navigator.geolocation.watchPosition(onGpsFix, function () {}, {
+      state.gpsWatch = navigator.geolocation.watchPosition(onGpsFix, onGpsErr, {
         enableHighAccuracy: true,
         maximumAge: 0, /* v2.0m-dh: was 1000; the same as the driver's other location calls (always a fresh fix, never a cached one) */
         timeout: 15000
@@ -24238,6 +24270,7 @@
     setInterval(function () { try { navWatchdog(Date.now()); } catch (e) {} }, 5000);
     window.__pcsNavResume = { resume: navResume, watchdog: navWatchdog, restart: navRestartWatch }; /* test/debug */
   }
+  if (typeof window !== "undefined") window.__pcsGpsReconnect = { onErr: onGpsErr, reconnect: reconnectGps, follow: followGps, nudge: nudgeGps, fix: onGpsFix, state: function () { return state; } }; /* test hook */
 
   document.addEventListener("DOMContentLoaded", function () {
     var sheetHost = document.createElement("div");
