@@ -7650,7 +7650,7 @@
         btn.disabled = false;
         btn.textContent = "Save card";
       }
-      cardSheetError(friendlyCardError((err && err.message) || "Could not save the card. Try again.")); /* v63c */
+      cardSheetError(err && err.data && err.data.blocked === true ? String(err.data.error || RIDER_BLOCK_MSG) : friendlyCardError((err && err.message) || "Could not save the card. Try again.")); /* v63c */ /* v2.0m-er: blocked rider sees the Worker's message */
     });
   }
 
@@ -15107,6 +15107,23 @@
     applyRide(ride);
   }
 
+  /* v2.0m-er rider blocklist: ask the pcs-pay Worker before a request is sent. The blocklist itself never reaches this app.
+     Resolves "" when the rider may book; resolves the friendly message when the Worker says blocked (403 blocked:true).
+     Any other answer or a network problem resolves "" (the Worker's own checks on card save still apply). */
+  var RIDER_BLOCK_MSG = "We're unable to complete this booking. Please contact Private Car Services.";
+  function riderBlockCheck(probe) {
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 8000) : 0;
+    return fetch(METER_WORKER + "/rider/block-check", Object.assign({
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(probe || {})
+    }, ctrl ? { signal: ctrl.signal } : {})).then(function (res) {
+      if (timer) clearTimeout(timer);
+      return res.json().catch(function () { return {}; }).then(function (d) {
+        return res.status === 403 && d && d.blocked === true ? String(d.error || RIDER_BLOCK_MSG) : "";
+      });
+    }).catch(function () { if (timer) clearTimeout(timer); return ""; });
+  }
+
   function publishRide(code, created) {
     var remote = Object.assign({}, created || {});
     remote.status = "pending_owner";
@@ -21744,7 +21761,15 @@
             state.screen = "waiting";
             state.remoteLoading = true;
             render();
-            publishRide(state.code, created).then(function () {
+            riderBlockCheck({
+              phone: (created && created.phone) || state.phone || "",
+              email: firebaseEmail() || (created && (created.riderEmail || created.email)) || "",
+              squareCustomerId: (created && created.squareCustomerId) || "",
+              rideCode: state.code
+            }).then(function (blockedMsg) {
+              if (blockedMsg) { var be = new Error(blockedMsg); be.riderBlocked = true; throw be; }
+              return publishRide(state.code, created);
+            }).then(function () {
               state.remoteLoading = false;
               state.error = "";
               render();
@@ -21753,11 +21778,11 @@
               if (squareConfigured() && !state.isTest && !rideCardReady()) {
                 setTimeout(function () { if (state.code && !rideCardReady()) openCardStep(); }, 400);
               }
-            }).catch(function () {
+            }).catch(function (err) {
               state.remoteLoading = false;
               state.screen = "home";
               state.rideStatus = "";
-              state.error = "Your request did not save. Check your connection and try again — you are not waiting for a driver yet.";
+              state.error = err && err.riderBlocked ? String(err.message || RIDER_BLOCK_MSG) : "Your request did not save. Check your connection and try again — you are not waiting for a driver yet.";
               try { localStorage.removeItem(STORE); } catch (e) {}
               render();
             });
