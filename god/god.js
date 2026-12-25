@@ -886,6 +886,7 @@
       if (r && r.id === eventId) row = r;
     });
     if (!row) return Promise.reject(new Error("missing"));
+    if (driverId && !godBlockedConfirm(row, "Assign a driver to this ride")) return Promise.reject(new Error("not assigned: blocked rider")); /* v2.0m-er */
     var driver = null;
     approvedDriversForAssign().forEach(function (d) {
       if (d.id === driverId) driver = d;
@@ -3086,7 +3087,7 @@
       var who = displayName(r.name, "Rider") + " · " + fmtWhen(r.date, r.time, r);
       return (
         '<div class="banner-ride" style="margin:10px 0;padding:10px;border:1px solid rgba(240,212,138,.35);border-radius:12px">' +
-        '<p class="lede" style="margin:0 0 8px"><strong>' + esc(who) + "</strong> · " + esc(code) + conflictBadgeHtml(r) + "</p>" +
+        '<p class="lede" style="margin:0 0 8px"><strong>' + esc(who) + "</strong> · " + esc(code) + conflictBadgeHtml(r) + godBlockedBadgeHtml(r) + "</p>" +
         '<p class="fine" style="margin:0 0 8px">' + esc(rideAddressText(r, "pickup") || "Pickup") + " → " + esc(rideAddressText(r, "drop") || "Drop-off") + "</p>" +
         '<div class="row-actions" style="display:flex;flex-wrap:wrap;gap:8px">' +
         '<button type="button" class="btn btn-gold btn-approve-booking" data-ride-code="' + esc(code) + '">Approve booking</button>' +
@@ -3193,7 +3194,7 @@
       '<p class="gp-title">' + (needsOk ? "Ride waiting for your OK" : "New ride request") + "</p>" +
       (ride.conflict ? '<p class="gp-row">' + conflictBadgeHtml(ride) + "</p>" : "") +
       (ride.isTest ? '<p class="gp-row" style="background:#7a1f1f;padding:6px 10px;border-radius:8px;text-align:center">TEST ride</p>' : "") +
-      '<div class="gp-row"><b>Rider</b>' + esc(displayName(ride.name, "Rider")) + "</div>" +
+      '<div class="gp-row"><b>Rider</b>' + esc(displayName(ride.name, "Rider")) + godBlockedBadgeHtml(ride) + "</div>" +
       '<div class="gp-row"><b>Pickup</b>' + esc(rideAddressText(ride, "pickup") || "—") + "</div>" +
       '<div class="gp-row"><b>When</b>' + esc(when === "—" ? "Time not set" : when) + "</div>" +
       '<div class="gp-row"><b>Drop-off</b>' + esc(rideAddressText(ride, "drop") || "—") + "</div>" +
@@ -3256,7 +3257,7 @@
     var code = String(ride.code);
     var el = godPopupShell("gp-accepted",
       '<p class="gp-title">Accepted by ' + esc(acceptDriverName(ride)) + "</p>" +
-      '<div class="gp-row"><b>Rider</b>' + esc(displayName(ride.name, "Rider")) + "</div>" +
+      '<div class="gp-row"><b>Rider</b>' + esc(displayName(ride.name, "Rider")) + godBlockedBadgeHtml(ride) + "</div>" +
       '<div class="gp-row"><b>Pickup</b>' + esc(rideAddressText(ride, "pickup") || "—") + "</div>" +
       '<div class="gp-row"><b>When</b>' + esc(fmtWhen(ride.date, ride.time, ride)) + "</div>" +
       '<div class="gp-row"><b>Ride code</b>' + esc(code) + "</div>" +
@@ -6212,7 +6213,7 @@
         : "";
       return (
         '<article class="card' + (active ? " paired" : "") + (pending ? " pending-booking" : "") + '"' + (cancelled ? ' style="opacity:0.65"' : "") + ">" +
-          "<h3>" + esc(displayName(r.name, "Rider")) + badge + "</h3>" +
+          "<h3>" + esc(displayName(r.name, "Rider")) + badge + godBlockedBadgeHtml(r) + "</h3>" +
           '<p class="meta">' +
           "<strong>Code</strong> " + esc(r.code || "—") + "<br>" +
           "<strong>Request time</strong> " + esc(fmtClock(requestAt)) + "<br>" +
@@ -8725,7 +8726,7 @@
             '<button type="button" class="btn btn-ghost db-card-toggle" data-day-card-toggle="' + esc(r.id) + '" aria-expanded="' + (dbCards[r.id] ? "false" : "true") + '" aria-label="Collapse or expand this ride">' + (dbCards[r.id] ? "\u25B6" : "\u25BC") + "</button>" +
             '<p class="day-time db-when">' + esc(fmtBoardWhenLine(r.start)) + "</p>" + /* v2.0c: one line, never wraps mid-date */
           "</div>" +
-          '<h3 class="day-rider">' + esc(r.rider) + "</h3>" + driverLineHtml(r) + /* v77.10 */
+          '<h3 class="day-rider">' + esc(r.rider) + godBlockedBadgeHtml(r) + "</h3>" + driverLineHtml(r) + /* v77.10 */
           (function () { var tr = godTripOf(r); return tr.of > 1 ? '<p class="day-line db-trip" style="font-weight:800;color:#f0d48a"><span>Trip</span> ' + esc(tr.n + " of " + tr.of) + "</p>" : ""; })() +
           '<div class="db-badges">' + (st === "canceled" || st === "cancelled" ? '<span class="db-tag db-tag-cancel">' + esc(drvCancelTag(r)) + '</span>' : dbPayPillHtml(r) + (typeof smscPillHtml === "function" ? smscPillHtml(smscPhoneOf(r), clientFullName(r)) : "") + badge) + "</div>" + /* v2.0c: one tidy wrapping row */
           '<div class="day-card-body"' + (dbCards[r.id] ? ' style="display:none"' : "") + ">" +
@@ -9953,6 +9954,7 @@
     });
     document.getElementById("add-ride-save").addEventListener("click", function () {
       var f = state.addRideDraft || {};
+      if (!godBlockedConfirm({ riderPhone: f.phone, phone: f.phone, email: f.email, rider: f.name }, "Save this manual ride")) return; /* v2.0m-er */
       if (f.status === "completed" && !state.addRideEditId && !state.addRidePast && !window.confirm("Save as completed and put it in the driver's pay week now?")) return;
       state.addRideBusy = true; state.addRideError = ""; mountAddRideModal(true);
       addRideSave(f).then(function () {
@@ -9976,7 +9978,7 @@
     /* v73: the added-rides list folds into one row so the map stays in view on iPad / iPhone; remembers open / closed */
     return head + '<details class="manual-list"' + (state.manualListOpen ? " open" : "") + ' style="margin:4px 0"><summary style="cursor:pointer;padding:6px 0;font-weight:700">Added rides (' + rows.length + ")</summary>" + rows.map(function (r) {
       return '<article class="card manual-ride" data-manual-id="' + esc(r.id) + '" style="padding:8px 10px;margin:6px 0">' +
-        "<strong>" + esc(r.rider) + "</strong> · " + esc(fmtBoardWhen(r.start)) + " · " + esc(r.assignedDriverName || "") + " · " + esc(r.status) + "<br>" +
+        "<strong>" + esc(r.rider) + "</strong>" + godBlockedBadgeHtml(r) + " · " + esc(fmtBoardWhen(r.start)) + " · " + esc(r.assignedDriverName || "") + " · " + esc(r.status) + "<br>" +
         '<span class="fine">' + esc(r.pickup) + " → " + esc(r.dropoff) + "</span> " +
         '<button type="button" class="btn btn-ghost" data-ar-edit="' + esc(r.id) + '">Edit</button> ' +
         '<button type="button" class="btn btn-ghost" data-ar-delete="' + esc(r.id) + '">Delete</button></article>';
@@ -10914,6 +10916,75 @@
   }
   setTimeout(dlwLoad, 2500); setInterval(function () { if (document.visibilityState !== "hidden") dlwLoad(); }, 30000); /* v77.15: was 15 s */
   window.pcsGodDriverAlerts = { load: dlwLoad, ack: dlwAck }; /* test hook */
+  /* ---------------- v2.0m-er: rider blocklist (God mode only) ----------------
+     Reads rides/BLOCKED through POST /god/read (hub BLOCKED, God token). Drivers and riders never load it. */
+  var godBlocked = { map: null, at: 0, busy: false };
+  function godBlockListOf(v) { if (Array.isArray(v)) return v; if (v && typeof v === "object") return Object.keys(v).map(function (k) { return v[k]; }); return v == null || v === "" ? [] : [v]; }
+  function godBlockPhone(p) { var d = String(p == null ? "" : p).replace(/\D/g, ""); if (d.length === 11 && d.charAt(0) === "1") d = d.slice(1); return d.length === 10 ? d : ""; }
+  function godBlockEmail(e) { return String(e == null ? "" : e).trim().toLowerCase(); }
+  function godBlockMatch(blockMap, probe) { /* pure: -> { id, name, matchedBy } or null; active:false entries never match */
+    if (!blockMap || typeof blockMap !== "object" || !probe || typeof probe !== "object") return null;
+    var phones = godBlockListOf(probe.phone).concat(godBlockListOf(probe.phones)).map(godBlockPhone).filter(Boolean);
+    var emails = godBlockListOf(probe.email).concat(godBlockListOf(probe.emails)).map(godBlockEmail).filter(Boolean);
+    var cids = godBlockListOf(probe.squareCustomerId).concat(godBlockListOf(probe.squareCustomerIds)).map(function (c) { return String(c == null ? "" : c).trim(); }).filter(Boolean);
+    if (!phones.length && !emails.length && !cids.length) return null;
+    var ids = Object.keys(blockMap);
+    for (var i = 0; i < ids.length; i += 1) {
+      var e = blockMap[ids[i]];
+      if (!e || typeof e !== "object" || e.active === false) continue;
+      var ep = godBlockListOf(e.phones).concat(godBlockListOf(e.phone)).map(godBlockPhone).filter(Boolean);
+      var ee = godBlockListOf(e.emails).concat(godBlockListOf(e.email)).map(godBlockEmail).filter(Boolean);
+      var ec = godBlockListOf(e.squareCustomerIds).concat(godBlockListOf(e.squareCustomerId)).map(function (c) { return String(c == null ? "" : c).trim(); }).filter(Boolean);
+      var by = phones.some(function (x) { return ep.indexOf(x) !== -1; }) ? "phone"
+        : emails.some(function (x) { return ee.indexOf(x) !== -1; }) ? "email"
+        : cids.some(function (x) { return ec.indexOf(x) !== -1; }) ? "squareCustomerId" : "";
+      if (by) return { id: ids[i], name: String(e.name || ""), matchedBy: by };
+    }
+    return null;
+  }
+  function godBlockProbe(r) { /* ride card / request / manual form -> { phones, emails, squareCustomerIds } */
+    if (!r || typeof r !== "object") return {};
+    var phones = [r.phone, r.riderPhone, r.contactPhone, r.clientPhone], emails = [r.email, r.riderEmail, r.contactEmail];
+    try { var f = typeof smscPhoneOf === "function" ? smscPhoneOf(r) : ""; if (f) phones.push(f); } catch (e) {}
+    var code = String(r.code || "").toUpperCase();
+    if (code && Array.isArray(state.rides)) state.rides.forEach(function (q) { if (q && String(q.code || "").toUpperCase() === code) { phones.push(q.phone, q.riderPhone); emails.push(q.email, q.riderEmail); } });
+    return { phones: phones.filter(Boolean), emails: emails.filter(Boolean), squareCustomerIds: [r.squareCustomerId].filter(Boolean) };
+  }
+  function godBlockedHit(r) { return godBlockMatch(godBlocked.map, godBlockProbe(r)); }
+  function godBlockedBadgeHtml(r) {
+    var hit = null; try { hit = godBlockedHit(r); } catch (e) { hit = null; }
+    return hit ? ' <span class="badge db-blocked-rider" style="background:#c0161b;color:#fff;font-weight:900;border-radius:6px;padding:2px 8px;margin-left:6px;display:inline-block">BLOCKED RIDER</span>' : "";
+  }
+  function godBlockedConfirm(r, what) { /* true = go ahead */
+    var hit = null; try { hit = godBlockedHit(r); } catch (e) { hit = null; }
+    if (!hit) return true;
+    return window.confirm("BLOCKED RIDER" + (hit.name ? ": " + hit.name : "") + " (matched by " + (hit.matchedBy === "squareCustomerId" ? "Square customer" : hit.matchedBy) + ").\n\n" + what + " anyway?");
+  }
+  function godBlockedLoad() {
+    if (godBlocked.busy || (godBlocked.at && Date.now() - godBlocked.at < 60000)) return Promise.resolve(godBlocked.map);
+    var t = ""; try { t = gqTok(); } catch (e) {}
+    var pw = (typeof gq !== "undefined" && gq && gq.pw) ? gq.pw : "";
+    if (!t && !pw) return Promise.resolve(godBlocked.map); /* not signed in to God yet: never prompts */
+    var body = { hub: "BLOCKED" }; if (t) body.godToken = t; else body.godPassword = pw;
+    godBlocked.busy = true;
+    var had = godBlocked.map;
+    return window.fetch(PAY_WORKER + "/god/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (res) { return res.json().catch(function () { return {}; }).then(function (d) {
+        if (d && d.godToken) { try { gqSetTok(d.godToken); } catch (e) {} }
+        if (res.ok && d && d.ok === true) { godBlocked.map = d.value && typeof d.value === "object" ? d.value : null; godBlocked.at = Date.now(); }
+      }); })
+      .catch(function () {})
+      .then(function () {
+        godBlocked.busy = false;
+        if (JSON.stringify(had) !== JSON.stringify(godBlocked.map)) { try { if (state.screen === "board") renderBoardLists(); } catch (e) {} }
+        return godBlocked.map;
+      });
+  }
+  if (typeof window !== "undefined") {
+    window.__pcsGodBlockCheck = { match: godBlockMatch, probe: godBlockProbe, hit: godBlockedHit, badge: godBlockedBadgeHtml, set: function (m) { godBlocked.map = m; godBlocked.at = Date.now(); }, get: function () { return godBlocked.map; }, load: godBlockedLoad };
+    setTimeout(godBlockedLoad, 1500); setInterval(function () { if (document.visibilityState !== "hidden") godBlockedLoad(); }, 60000);
+  }
+
 })();
 /* v75p+numpad (Matthew): every money/number box in God mode opens the number pad. decimal = dollars/percent/hours, numeric = whole counts (miles, days, PIN). Runs after every render. */
 (function () { if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
