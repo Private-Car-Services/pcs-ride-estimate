@@ -4395,30 +4395,16 @@
   }
   function preTripState(now) {
     now = now || Date.now();
-    var L = preTripLatest(), pl0 = dlPlate(), reset = shiftResetMs();
-    var out = L ? { ok: false, rec: L.rec, day: L.day } : { ok: false, why: "none" };
+    var L = preTripLatest(); if (!L) return { ok: false, why: "none" };
+    var at = Number(L.rec.at), reset = shiftResetMs(), out = { ok: false, rec: L.rec, day: L.day };
     /* v2.0h (Matthew 10/24): ONE pre-trip per vehicle (plate) per calendar day, America/Chicago. A clean pre-trip for THIS plate
        earlier today still counts after logout/post-trip/idle; a different plate or a new Chicago day needs a new one.
-       v2.0i: "this plate" = the vehicle confirmed at the login gate (dlPlate); "today" = server clock (srvNow), never the phone's.
-       v3.0b: if /time is unreachable (srvNow() is null), fall back to `now` so today's clean pre-trip still counts. */
-    if (L) {
-      var at = Number(L.rec.at), sn = srvNow(), refNow = sn != null ? sn : now;
-      if (!L.rec.unsafe && pl0 && L.rec.plate && samePlate(L.rec.plate, pl0) && chiDay(at) === chiDay(refNow) && at <= refNow + 600000) { out.ok = true; out.why = "day"; return out; }
-      /* v3.0b: the existing-shift skip also requires a clean pre-trip (unsafe never counts). */
-      if (!L.rec.unsafe && !postTripSinceAny(at, Number(L.rec.shiftStart) || 0) && offDutyGapAfter(at, now) < reset && now - lastActiveSince(at, now) < reset) { out.ok = true; out.why = "shift"; return out; }
-    }
-    /* v3.0b: returning from Offline/Pause or reloading mid-shift must not ask a second pre-trip when today's
-       dvir/{day}/pre never synced (only an older day's DVIR, or none) but the miles row still shows an open shift. */
-    var cont = null; try { cont = continuingShift(now); } catch (e) { cont = null; }
-    if (cont && cont.row && !(L && L.rec && L.rec.unsafe) && !dvirBlock()) {
-      return { ok: true, why: "open-shift", rec: (L && L.rec) || { at: Number(cont.row.shiftStartAt) || now, plate: pl0 || "" }, day: cont.day };
-    }
-    if (!L) return { ok: false, why: "none" };
-    var atFail = Number(L.rec.at);
-    if (postTripSinceAny(atFail, Number(L.rec.shiftStart) || 0)) { out.why = "post"; return out; } /* v2.0m-ed: only a post-trip of THIS pre-trip’s shift */
-    if (offDutyGapAfter(atFail, now) >= reset) { out.why = "off"; return out; }
-    if (now - lastActiveSince(atFail, now) >= reset) { out.why = "idle"; return out; }
-    out.why = "none"; return out;
+       v2.0i: "this plate" = the vehicle confirmed at the login gate (dlPlate); "today" = server clock (srvNow), never the phone's. */
+    var pl0 = dlPlate(), sn = srvNow(); if (!L.rec.unsafe && pl0 && L.rec.plate && samePlate(L.rec.plate, pl0) && sn != null && chiDay(at) === chiDay(sn) && at <= sn + 600000) { out.ok = true; out.why = "day"; return out; }
+    if (postTripSinceAny(at, Number(L.rec.shiftStart) || 0)) { out.why = "post"; return out; } /* v2.0m-ed: only a post-trip of THIS pre-trip’s shift */
+    if (offDutyGapAfter(at, now) >= reset) { out.why = "off"; return out; }
+    if (now - lastActiveSince(at, now) >= reset) { out.why = "idle"; return out; }
+    out.ok = true; out.why = "shift"; return out;
   }
   function preTripDoneToday() { /* name kept for callers; v76d-pretrip: "this shift's pre-trip", not "today's" */
     try { if (driverMidRide() || meterActive()) return true; } catch (e) {} /* never interrupt a ride in progress */
@@ -5082,15 +5068,12 @@
   }
   function serverShiftRestoreFrom(pre, post, row, now) { /* pure: does the server show this shift still open + covered? */
     now = now || Date.now();
-    /* v3.0b: a missing dvir/{today}/pre must not block restore when DRVRMILES still has an open shift. */
-    if (pre && pre.unsafe) return false;
-    if (!row || typeof row !== "object" || row.shiftClosed === true || !(Number(row.startOdometer) > 0) || !(Number(row.shiftStartAt) > 0) || (row.endOdometer != null && row.endOdometer !== "")) return false;
-    var refAt = (pre && Number(pre.at) > 0) ? Number(pre.at) : Number(row.shiftStartAt);
-    if (post && Number(post.at) >= refAt) return false;
-    var pl = dlPlate();
-    if (pre && pre.plate && pl && !samePlate(pre.plate, pl)) return false;
-    if (row.plate && pl && !samePlate(row.plate, pl)) return false;
-    var last = Math.max(Number(row.lastUpdate) || 0, Number(row.shiftStartAt) || 0, (pre && Number(pre.at)) || 0);
+    if (!pre || !(Number(pre.at) > 0) || pre.unsafe) return false;
+    if (post && Number(post.at) >= Number(pre.at)) return false;
+    if (!row || typeof row !== "object" || row.shiftClosed === true || !(Number(row.startOdometer) > 0) || !(Number(row.shiftStartAt) > 0)) return false;
+    if (row.endOdometer != null && row.endOdometer !== "") return false;
+    var pl = dlPlate(); if (pre.plate && pl && !samePlate(pre.plate, pl)) return false;
+    var last = Math.max(Number(row.lastUpdate) || 0, Number(row.shiftStartAt) || 0, Number(pre.at) || 0);
     return now - last < shiftResetMs();
   }
   function serverShiftRestore() {
@@ -5099,7 +5082,7 @@
     return Promise.all([get(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(id) + "/dvir/" + d + ".json"), get(milesUrl(id, d))]).then(function (a) {
       var dv = a[0] || {}, row = a[1];
       if (!serverShiftRestoreFrom(dv.pre, dv.post, row, Date.now())) return false;
-      try { if (dv.pre) { var all = dlRec("dvir"); all[d] = Object.assign({}, all[d] || {}, { pre: dv.pre }); localStorage.setItem(dlKey("dvir"), JSON.stringify(all)); } } catch (e) {}
+      try { var all = dlRec("dvir"); all[d] = Object.assign({}, all[d] || {}, { pre: dv.pre }); localStorage.setItem(dlKey("dvir"), JSON.stringify(all)); } catch (e) {}
       try { noteServerOdometer(row); } catch (e) {} /* v2.0m-n */
       try { var map = readMilesLocal(); map[d] = odoFieldsServerWins(Object.assign({}, row, map[d] || {}), row); writeMilesLocal(map); } catch (e) {} /* v2.0m-n: odometer fields from the server win */
       try { if (!readShift()) writeShift({ startOdo: Number(row.startOdometer), shiftStartedAt: Number(row.shiftStartAt), startDay: d, trackedMiles: Number(row.gpsMiles) || 0, filledInMiles: Number(row.filledMiles) || 0 }); } catch (e) {}
