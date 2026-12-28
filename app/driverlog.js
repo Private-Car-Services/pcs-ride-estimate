@@ -8,6 +8,31 @@
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function ymd(ms) { var p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); return p; }
   function addDays(d, n) { var t = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) + n * 86400000; return new Date(t).toISOString().slice(0, 10); }
+  function dayKey(ms) { return ymd(ms == null || ms === "" ? Date.now() : Number(ms)); }
+  function nextDay(d) { return addDays(String(d || ""), 1); }
+  /* v3.0c: a post-trip signed after midnight belongs to the shift-start day unless a prior day was opened explicitly. */
+  function postSaveDay(kind, shiftStart, formDay, today, dayOverride) {
+    today = today || ymd(Date.now());
+    if (dayOverride) return String(dayOverride);
+    if (kind === "post" && Number(shiftStart) > 0) {
+      var sd = ymd(Number(shiftStart));
+      if (sd && today && sd < today) return sd;
+    }
+    return formDay || today;
+  }
+  function recAt(r) { return r && Number(r.at) > 0 ? Number(r.at) : 0; }
+  /* Day d has a post-trip if dvir[d].post exists, or next-day post belongs to d (shiftStart or pre/post timing). */
+  function postOnDay(dvir, d) {
+    dvir = dvir || {};
+    var same = dvir[d] && dvir[d].post;
+    if (recAt(same)) return same;
+    var nd = nextDay(d), np = dvir[nd] && dvir[nd].post;
+    if (!recAt(np)) return null;
+    if (Number(np.shiftStart) > 0) return ymd(Number(np.shiftStart)) === d ? np : null;
+    var pre = dvir[d] && dvir[d].pre, npre = dvir[nd] && dvir[nd].pre;
+    if (recAt(pre) && recAt(np) > recAt(pre) && (!recAt(npre) || recAt(np) < recAt(npre))) return np;
+    return null;
+  }
   /* Chicago midnight of a YYYY-MM-DD (DST-safe) */
   function midnight(d) {
     var base = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
@@ -849,7 +874,13 @@
         readDvir(f, meta).then(function (r) { r.motion = mo.seen ? "verified" : "unverified"; if (f.__startedAt) { r.startedAt = f.__startedAt; r.finishedAt = Date.now(); r.durationSec = Math.round((r.finishedAt - r.startedAt) / 1000); } if (mo.seen) r.maxMph = Math.round(mo.max); if (r.error) { err.textContent = r.error; t.disabled = false; return; }
           var ft = r.items && r.items.fulltank; /* v74b (Matthew): tank not full at post-trip -> reminder pop-up, OK acknowledged + logged */
           if (ft && ft.noteFlag && ft.fuel) { if (!f.__fuelAck) { t.disabled = false; fuelPopup(function () { f.__fuelAck = Date.now(); t.click(); }); return; } ft.fuelAckAt = f.__fuelAck; ft.fuelMsg = FUEL_MSG; }
-          var kind = f.getAttribute("data-kind"); var sv = meta.onDvir(day.day, kind, Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} }));
+          var kind = f.getAttribute("data-kind");
+          var rec = Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} });
+          if (!(Number(rec.shiftStart) > 0) && Number(meta.shiftStart) > 0) rec.shiftStart = Number(meta.shiftStart);
+          var todayKey = ymd(meta.now || Date.now());
+          var saveDay = postSaveDay(kind, rec.shiftStart, day.day, todayKey, day.day && day.day !== todayKey ? day.day : "");
+          rec.day = saveDay;
+          var sv = meta.onDvir(saveDay, kind, rec);
           var shown = function () { open(days, meta, "day:" + day.day + ":insp" + (kind === "post" ? "-post" : "")); };
           if (sv && typeof sv.then === "function") { err.textContent = "Saving to the server…"; t.textContent = "Saving…"; sv.then(shown, shown); } else shown(); }); /* v2.0m-ed: shown as saved only after the server has it (or the phone copy + retry notice) */
         return;
@@ -927,7 +958,7 @@
     if (mk === "mdy" && (d.length > 4 || (d.length === 4 && !del))) out = d.slice(0, 2) + "/" + d.slice(2, 4) + "/" + d.slice(4);
     if (out !== t.value) t.value = out;
   }, true);
-  window.PCSDriverLog = { newerWash: newerWash, washWarnText: washWarnText, washLastText: washLastText, WASH_WARN: WASH_WARN, recView: recView, washLine: washLine, minTimeGate: minTimeGate, fmtDur: fmtDur, motionGate: motionGate, fluidsDue: fluidsDue, readDvir: readDvir, parseMdy: parseMdy, expiryState: expiryState, washState: washState, EXTRAS: DVIR_EXTRAS, items: items, DVIR: DVIR, CERT: CERT, dayHash: dayHash, snapshot: snapshot, historyHtml: historyHtml, build: build, html: html, gridSvg: gridSvg, listHtml: listHtml, mapHtml: mapHtml, drawMap: drawMap, ridesHtml: ridesHtml, mapReset: function () { mapView = null; }, stopTimeAt: function (d, v) { return stopTimeAt(d, v); }, /* v2.0m-s: God day map */ trkRuns: trkRuns, trkTotals: trkTotals, trkPts: trkPts, trkDisplayRuns: trkDisplayRuns, runColor: runColor, runLabel: runLabel, rideTypeCanon: rideTypeCanon, rideDisplay: rideDisplay, pcsAutoRecord: pcsAutoRecord, rideSegmentStaysOpen: rideSegmentStaysOpen, foldRideSegments: foldRideSegments, trackLetter: trackLetter, historyMapSpec: historyMapSpec, historyMapStyle: historyMapStyle, trackLayers: trackLayers, trackGeo: trackGeo, detailHtml: detailHtml, csv: csv, open: open, close: close, download: download, midnight: midnight, CARRIER: CARRIER };
+  window.PCSDriverLog = { dayKey: dayKey, nextDay: nextDay, postSaveDay: postSaveDay, postOnDay: postOnDay, newerWash: newerWash, washWarnText: washWarnText, washLastText: washLastText, WASH_WARN: WASH_WARN, recView: recView, washLine: washLine, minTimeGate: minTimeGate, fmtDur: fmtDur, motionGate: motionGate, fluidsDue: fluidsDue, readDvir: readDvir, parseMdy: parseMdy, expiryState: expiryState, washState: washState, EXTRAS: DVIR_EXTRAS, items: items, DVIR: DVIR, CERT: CERT, dayHash: dayHash, snapshot: snapshot, historyHtml: historyHtml, build: build, html: html, gridSvg: gridSvg, listHtml: listHtml, mapHtml: mapHtml, drawMap: drawMap, ridesHtml: ridesHtml, mapReset: function () { mapView = null; }, stopTimeAt: function (d, v) { return stopTimeAt(d, v); }, /* v2.0m-s: God day map */ trkRuns: trkRuns, trkTotals: trkTotals, trkPts: trkPts, trkDisplayRuns: trkDisplayRuns, runColor: runColor, runLabel: runLabel, rideTypeCanon: rideTypeCanon, rideDisplay: rideDisplay, pcsAutoRecord: pcsAutoRecord, rideSegmentStaysOpen: rideSegmentStaysOpen, foldRideSegments: foldRideSegments, trackLetter: trackLetter, historyMapSpec: historyMapSpec, historyMapStyle: historyMapStyle, trackLayers: trackLayers, trackGeo: trackGeo, detailHtml: detailHtml, csv: csv, open: open, close: close, download: download, midnight: midnight, CARRIER: CARRIER };
 })();
 /* v2.0m-bq (Matthew 11/12: "I need to be able to edit the drivers log. But only me."): God-mode Driver's Log edits.
    Pure helpers shared by God mode (the editor) and the driver app (reads the edits). Nothing here writes: God mode sends the
