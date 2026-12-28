@@ -8,6 +8,31 @@
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function ymd(ms) { var p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)); return p; }
   function addDays(d, n) { var t = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) + n * 86400000; return new Date(t).toISOString().slice(0, 10); }
+  function dayKey(ms) { return ymd(ms == null || ms === "" ? Date.now() : Number(ms)); }
+  function nextDay(d) { return addDays(String(d || ""), 1); }
+  /* v3.0c: a post-trip signed after midnight belongs to the shift-start day unless a prior day was opened explicitly. */
+  function postSaveDay(kind, shiftStart, formDay, today, dayOverride) {
+    today = today || ymd(Date.now());
+    if (dayOverride) return String(dayOverride);
+    if (kind === "post" && Number(shiftStart) > 0) {
+      var sd = ymd(Number(shiftStart));
+      if (sd && today && sd < today) return sd;
+    }
+    return formDay || today;
+  }
+  function recAt(r) { return r && Number(r.at) > 0 ? Number(r.at) : 0; }
+  /* Day d has a post-trip if dvir[d].post exists, or next-day post belongs to d (shiftStart or pre/post timing). */
+  function postOnDay(dvir, d) {
+    dvir = dvir || {};
+    var same = dvir[d] && dvir[d].post;
+    if (recAt(same)) return same;
+    var nd = nextDay(d), np = dvir[nd] && dvir[nd].post;
+    if (!recAt(np)) return null;
+    if (Number(np.shiftStart) > 0) return ymd(Number(np.shiftStart)) === d ? np : null;
+    var pre = dvir[d] && dvir[d].pre, npre = dvir[nd] && dvir[nd].pre;
+    if (recAt(pre) && recAt(np) > recAt(pre) && (!recAt(npre) || recAt(np) < recAt(npre))) return np;
+    return null;
+  }
   /* Chicago midnight of a YYYY-MM-DD (DST-safe) */
   function midnight(d) {
     var base = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
@@ -331,6 +356,12 @@
     }
     if (!meta.canSign || (day.upTo >= day.minutes && meta.inspDay !== day.day)) return head + '<div class="dl-insp" style="background:#fff;padding:12px">No Inspections</div>';
     var vd = (meta.vehDates && meta.vehDates()) || {}, pg = "", fl = fluidsDue(vd.fluids, meta.now, meta.fluidsDays), flNote = false;
+    var odoPrefill = ""; /* v3.0c: pre-trip opening odometer from odoNow, else last logged mileage; post-trip stays blank */
+    if (kind === "pre") {
+      var odoNowN = Number(meta.odoNow), lastOdoN = Number(meta.lastOdo);
+      if (meta.odoNow != null && isFinite(odoNowN) && odoNowN > 0) odoPrefill = String(Math.floor(odoNowN));
+      else if (meta.lastOdo != null && isFinite(lastOdoN) && lastOdoN > 0) odoPrefill = String(Math.floor(lastOdoN));
+    }
     return head + '<form id="dl-dvir-form" novalidate autocomplete="off" data-day="' + esc(day.day) + '" data-kind="' + kind + '" style="background:#fff;padding:10px;font-size:14px;color:#222">' +
       '<button type="button" id="dl-dvir-nodef" style="width:100%;padding:12px;margin-bottom:8px;border:0;border-radius:8px;background:#2e7d32;color:#fff;font-weight:700">No defects (mark all good)</button>' +
       DVIR.map(function (it) {
@@ -362,7 +393,7 @@
           '<p class="fine" style="margin:2px 0 0;font-size:12px;color:#555">Driving a different car (e.g. a rental)? Change the plate. That inspection then counts only for that plate.</p>'; })() +
       (kind === "post" && meta.inspDay === day.day ? '<label class="dl-stop-time" style="display:block;margin-top:8px;font-weight:700">What time did you stop driving last night? <input type="time" name="stopTime" id="dl-stop-time" required style="width:140px;min-height:40px;font-size:16px"></label>' : "") + /* v2.0m-t: late post-trip */
       '<p class="fine" id="dl-dvir-last-odo" style="margin:8px 0 2px;font-size:13px;color:#555">Last logged mileage: ' + esc(meta.lastOdo != null && isFinite(Number(meta.lastOdo)) && Number(meta.lastOdo) > 0 ? String(Math.floor(Number(meta.lastOdo))) : "\u2014") + "</p>" +
-      '<label style="display:block;margin-top:4px">' + (kind === "pre" ? "Odometer (opening odometer for this shift)" : "Odometer (ending odometer for this shift)") + ' <input type="text" inputmode="none" pattern="[0-9]*" name="odometer" id="dl-dvir-odo" data-odopad-in="1" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="7" value="' + esc(kind === "pre" && meta.odoNow != null && isFinite(Number(meta.odoNow)) ? String(Math.floor(Number(meta.odoNow))) : "") + '" style="width:140px"></label>' +
+      '<label style="display:block;margin-top:4px">' + (kind === "pre" ? "Odometer (opening odometer for this shift)" : "Odometer (ending odometer for this shift)") + ' <input type="text" inputmode="none" pattern="[0-9]*" name="odometer" id="dl-dvir-odo" data-odopad-in="1" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="7" value="' + esc(odoPrefill) + '" style="width:140px"></label>' +
       odoPadHtml() + /* v75z: big on-screen number pad (iPadOS ignores inputmode="numeric" and opens the full keyboard) */
       '<p style="margin:10px 0 4px">Driver signature</p><canvas id="dl-sig-pad" width="680" height="140" style="width:100%;height:140px;touch-action:none;display:block;background:#fafafa"></canvas><div style="border-top:1px solid #333"></div>' +
       '<p style="margin:8px 0;text-align:center"><a href="#" id="dl-sig-clear" style="color:#2f6fe0;text-decoration:none">Clear Signature</a></p>' +
@@ -843,7 +874,13 @@
         readDvir(f, meta).then(function (r) { r.motion = mo.seen ? "verified" : "unverified"; if (f.__startedAt) { r.startedAt = f.__startedAt; r.finishedAt = Date.now(); r.durationSec = Math.round((r.finishedAt - r.startedAt) / 1000); } if (mo.seen) r.maxMph = Math.round(mo.max); if (r.error) { err.textContent = r.error; t.disabled = false; return; }
           var ft = r.items && r.items.fulltank; /* v74b (Matthew): tank not full at post-trip -> reminder pop-up, OK acknowledged + logged */
           if (ft && ft.noteFlag && ft.fuel) { if (!f.__fuelAck) { t.disabled = false; fuelPopup(function () { f.__fuelAck = Date.now(); t.click(); }); return; } ft.fuelAckAt = f.__fuelAck; ft.fuelMsg = FUEL_MSG; }
-          var kind = f.getAttribute("data-kind"); var sv = meta.onDvir(day.day, kind, Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} }));
+          var kind = f.getAttribute("data-kind");
+          var rec = Object.assign(r, stopAt != null ? { late: true, stopTime: stopIn.value, stoppedAt: stopAt } : {}, { kind: kind, day: day.day, at: Date.now(), odometer: odo, plate: dvPlate, sig: pad.toDataURL("image/png"), driver: meta.driver || "", vehicle: meta.vehicle || {} });
+          if (!(Number(rec.shiftStart) > 0) && Number(meta.shiftStart) > 0) rec.shiftStart = Number(meta.shiftStart);
+          var todayKey = ymd(meta.now || Date.now());
+          var saveDay = postSaveDay(kind, rec.shiftStart, day.day, todayKey, day.day && day.day !== todayKey ? day.day : "");
+          rec.day = saveDay;
+          var sv = meta.onDvir(saveDay, kind, rec);
           var shown = function () { open(days, meta, "day:" + day.day + ":insp" + (kind === "post" ? "-post" : "")); };
           if (sv && typeof sv.then === "function") { err.textContent = "Saving to the server…"; t.textContent = "Saving…"; sv.then(shown, shown); } else shown(); }); /* v2.0m-ed: shown as saved only after the server has it (or the phone copy + retry notice) */
         return;
@@ -921,7 +958,7 @@
     if (mk === "mdy" && (d.length > 4 || (d.length === 4 && !del))) out = d.slice(0, 2) + "/" + d.slice(2, 4) + "/" + d.slice(4);
     if (out !== t.value) t.value = out;
   }, true);
-  window.PCSDriverLog = { newerWash: newerWash, washWarnText: washWarnText, washLastText: washLastText, WASH_WARN: WASH_WARN, recView: recView, washLine: washLine, minTimeGate: minTimeGate, fmtDur: fmtDur, motionGate: motionGate, fluidsDue: fluidsDue, readDvir: readDvir, parseMdy: parseMdy, expiryState: expiryState, washState: washState, EXTRAS: DVIR_EXTRAS, items: items, DVIR: DVIR, CERT: CERT, dayHash: dayHash, snapshot: snapshot, historyHtml: historyHtml, build: build, html: html, gridSvg: gridSvg, listHtml: listHtml, mapHtml: mapHtml, drawMap: drawMap, ridesHtml: ridesHtml, mapReset: function () { mapView = null; }, stopTimeAt: function (d, v) { return stopTimeAt(d, v); }, /* v2.0m-s: God day map */ trkRuns: trkRuns, trkTotals: trkTotals, trkPts: trkPts, trkDisplayRuns: trkDisplayRuns, runColor: runColor, runLabel: runLabel, rideTypeCanon: rideTypeCanon, rideDisplay: rideDisplay, pcsAutoRecord: pcsAutoRecord, rideSegmentStaysOpen: rideSegmentStaysOpen, foldRideSegments: foldRideSegments, trackLetter: trackLetter, historyMapSpec: historyMapSpec, historyMapStyle: historyMapStyle, trackLayers: trackLayers, trackGeo: trackGeo, detailHtml: detailHtml, csv: csv, open: open, close: close, download: download, midnight: midnight, CARRIER: CARRIER };
+  window.PCSDriverLog = { dayKey: dayKey, nextDay: nextDay, postSaveDay: postSaveDay, postOnDay: postOnDay, newerWash: newerWash, washWarnText: washWarnText, washLastText: washLastText, WASH_WARN: WASH_WARN, recView: recView, washLine: washLine, minTimeGate: minTimeGate, fmtDur: fmtDur, motionGate: motionGate, fluidsDue: fluidsDue, readDvir: readDvir, parseMdy: parseMdy, expiryState: expiryState, washState: washState, EXTRAS: DVIR_EXTRAS, items: items, DVIR: DVIR, CERT: CERT, dayHash: dayHash, snapshot: snapshot, historyHtml: historyHtml, build: build, html: html, gridSvg: gridSvg, listHtml: listHtml, mapHtml: mapHtml, drawMap: drawMap, ridesHtml: ridesHtml, mapReset: function () { mapView = null; }, stopTimeAt: function (d, v) { return stopTimeAt(d, v); }, /* v2.0m-s: God day map */ trkRuns: trkRuns, trkTotals: trkTotals, trkPts: trkPts, trkDisplayRuns: trkDisplayRuns, runColor: runColor, runLabel: runLabel, rideTypeCanon: rideTypeCanon, rideDisplay: rideDisplay, pcsAutoRecord: pcsAutoRecord, rideSegmentStaysOpen: rideSegmentStaysOpen, foldRideSegments: foldRideSegments, trackLetter: trackLetter, historyMapSpec: historyMapSpec, historyMapStyle: historyMapStyle, trackLayers: trackLayers, trackGeo: trackGeo, detailHtml: detailHtml, csv: csv, open: open, close: close, download: download, midnight: midnight, CARRIER: CARRIER };
 })();
 /* v2.0m-bq (Matthew 11/12: "I need to be able to edit the drivers log. But only me."): God-mode Driver's Log edits.
    Pure helpers shared by God mode (the editor) and the driver app (reads the edits). Nothing here writes: God mode sends the

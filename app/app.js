@@ -4022,7 +4022,7 @@
     return { now: now, rides: (function () { try { return rtToday(); } catch (e) { return []; } })(), /* v2.0m-q */ track: (function () { try { return trkToday(); } catch (e) { return null; } })(), onPersonal: function (on) { trkSetPersonal(on); }, /* v2.0m-s */ days: Math.max(15, Number(state.dlDays) || 15), snapshots: snaps, more: function (n) { state.dlDays = n; openDriverLog("history:" + (n - 1)); }, currentStatus: cur, currentNote: qOffline() ? "Offline (logged in)" : qOnBreak() ? "On break" : qAutoBreak() ? "Break (auto, available)" : "",
       fluidsDays: (function () { try { return Number(localStorage.getItem("pcs-dvir-fluids-days")) || 7; } catch (e) { return 7; } })(), /* v74: God-editable fluids interval */
       dvirItems: (function () { try { return JSON.parse(localStorage.getItem("pcs-dvir-cfg") || "null"); } catch (e) { return null; } })(), /* God-mode checklist (rides/DVIRCFG) */
-      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, lastOdo: (function () { try { return lastKnownOdometer(); } catch (e) { return null; } })(), odoCheck: dvirOdoCheck, /* v75u; v2.0m-et lastOdo */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
+      cityAt: dlCityAt, canSign: true, odoNow: state.milesStartOdo, lastOdo: (function () { try { return lastKnownOdometer(); } catch (e) { return null; } })(), shiftStart: (function () { try { return currentShiftSince() || null; } catch (e) { return null; } })(), odoCheck: dvirOdoCheck, /* v75u; v2.0m-et lastOdo; v3.0c shiftStart for midnight post-trip day key */ plates: (function () { try { var m = state.vmMine || {}; return Object.keys(m).map(function (k) { return normalizePlate((m[k] && m[k].plate) || ""); }).filter(Boolean); } catch (e) { return []; } })(), /* v2.0i: plate picker choices */
       signOf: function (d) { var l = dlRec("signs")[d], sv = (hist.signs || {})[d]; if (sv && sv.needsSign && !(l && Number(l.at) > Number(sv.editedAt))) return sv; /* v2.0m-bq: God edited the day after this phone's signature */ return l || sv || null; },
       onSign: function (d, rec) { dlPut("signs", d, rec); },
       dvirOf: function (d, k) { var a = dlRec("dvir")[d] || {}, b2 = (hist.dvir || {})[d] || {}; if (b2[k] && b2[k].deleted === true) return null; /* v2.0m-bq: God deleted it */ var r = (b2[k] && b2[k].godOrig ? b2[k] : null) || a[k] || b2[k] || null; /* v2.0m-bq: a God edit wins over this phone's copy */ if (r && b2[k] && b2[k].cleared) r = Object.assign({}, r, { cleared: b2[k].cleared });
@@ -4039,6 +4039,13 @@
           try { localStorage.setItem("pcs-last-wash", JSON.stringify(lw)); } catch (e) {}
           if (syncOn()) authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/lastWash.json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lw) }).catch(function () {}); }
         try { if (k === "post") rec.shiftStart = (rec.late && Number(rec.stoppedAt) > 0 ? dvirShiftClosedBy(rec.stoppedAt, rec.plate) : 0) || currentShiftSince() || null; else if (k === "pre") { var cs = !state.milesNeedStart && (todayMilesRow() || readShift()) ? Number(currentShiftInfo().shiftStartedAt) || 0 : 0; rec.shiftStart = cs && preTripDoneToday() ? cs : Number(rec.at); } } catch (e) {} /* v76h: every inspection names its shift */
+        if (k === "post") { /* v3.0c: midnight-crossing post-trip is keyed under the shift-start day; at stays Date.now() */
+          try { var Ldl = window.PCSDriverLog, todayK = dlToday(), override = d && d !== todayK ? d : "", nday = d;
+            if (Ldl && typeof Ldl.postSaveDay === "function") nday = Ldl.postSaveDay(k, rec.shiftStart, d, todayK, override);
+            else if (!override && Number(rec.shiftStart) > 0) { var sd = chiDay(rec.shiftStart); if (sd && sd < todayK) nday = sd; }
+            if (nday && nday !== d) { d = nday; rec.day = nday; } else if (!rec.day) rec.day = d;
+          } catch (eDay) {}
+        }
         try { if (k === "post" && rec.late && Number(rec.stoppedAt) > 0) writeBackLateStop(rec.stoppedAt, rec.shiftStart); } catch (e) {} /* v2.0m-ef: the stop time he typed ends that shift */
         if (k === "pre" && Number(rec.odometer) > 0) { try { localStorage.setItem("pcs-dvir-odo", JSON.stringify({ odo: Number(rec.odometer), at: Date.now(), plate: rec.plate, driver: driverPresenceId() })); } catch (e) {} } /* v75: reused as the opening odometer */
         var all = dlRec("dvir"); all[d] = all[d] || {};
@@ -4317,6 +4324,24 @@
       var n = Number(d && d.now), t1 = Date.now(); if (n > 0 && t1 - t0 < 10000) { srvClock.skew = n - Math.round((t0 + t1) / 2); srvClock.at = t1; } return srvNow(); }).catch(function () { return null; }); } catch (e) { return Promise.resolve(null); }
   }
   function dlDvirRec(d, k) { var a = (dlRec("dvir")[d] || {})[k], b = ((hosReadHist().dvir || {})[d] || {})[k]; if (a && b && b.cleared) a = Object.assign({}, a, { cleared: b.cleared }); return a || b || null; }
+  function dvirDayMap() { /* v3.0c: local + history pre/post by Chicago day, for midnight-crossing post-trip lookup */
+    var loc = dlRec("dvir"), hist = hosReadHist().dvir || {}, seen = {}, out = {};
+    Object.keys(loc || {}).concat(Object.keys(hist || {})).forEach(function (day) { seen[day] = 1; });
+    Object.keys(seen).forEach(function (day) { out[day] = { pre: dlDvirRec(day, "pre"), post: dlDvirRec(day, "post") }; });
+    return out;
+  }
+  function postTripRecForDay(d) { /* v3.0c: same-day post, or a next-day post that belongs to this shift-start day */
+    var L = window.PCSDriverLog;
+    if (L && typeof L.postOnDay === "function") return L.postOnDay(dvirDayMap(), d);
+    var same = dlDvirRec(d, "post");
+    if (same && Number(same.at) > 0) return same;
+    var nd = addDaysYmd(d, 1), np = dlDvirRec(nd, "post");
+    if (!np || !(Number(np.at) > 0)) return null;
+    if (Number(np.shiftStart) > 0) return chiDay(np.shiftStart) === d ? np : null;
+    var pre = dlDvirRec(d, "pre"), npre = dlDvirRec(nd, "pre");
+    if (pre && Number(pre.at) > 0 && Number(np.at) > Number(pre.at) && (!(npre && Number(npre.at) > 0) || Number(np.at) < Number(npre.at))) return np;
+    return null;
+  }
   /* v76c (Matthew 10/18, 12:20 AM mid-shift): a pre-trip is only required after a post-trip / shift end. An OPEN shift (opening
      odometer, no ending odometer, no post-trip since it started, last activity less than resetHours (10 h) ago) carries across
      midnight and across an app update / reload: approval, car and opening odometer carry; Available and the meter Start pass.
@@ -4699,7 +4724,7 @@
   }
   function missedPostDay(soft) { /* v2.0m-dw (Matthew 12/13): a shift still open past midnight is never blocked; soft=true returns that day so he gets the OPTION of its post-trip */
     var mr = {}; try { mr = readMilesLocal() || {}; } catch (e) {}
-    var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = dlDvirRec(d, "post"); if (p && Number(p.at) > 0 && (Number(p.at) >= Number(x.at) || (!(Number(x.shiftStart) > 0) || Number(p.at) >= Number(x.shiftStart)))) return false; /* v2.0m-ex: a completed post-trip for that day/shift clears a next-morning auto-flag (p.at < x.at); a later shiftStart still needs its own post-trip */
+    var m = dlRec("missed"), ds = Object.keys(m).filter(function (d) { var x = m[d]; if (!x || !x.at || x.resolvedAt) return false; var p = postTripRecForDay(d); if (p && Number(p.at) > 0 && (Number(p.at) >= Number(x.at) || (!(Number(x.shiftStart) > 0) || Number(p.at) >= Number(x.shiftStart)))) return false; /* v2.0m-ex: a completed post-trip for that day/shift clears a next-morning auto-flag (p.at < x.at); a later shiftStart still needs its own post-trip; v3.0c: next-day post filed after midnight still counts for the shift-start day */
       var open = false; try { var r = mr[d]; open = !!(r && Number(r.shiftStartAt) > 0 && !shiftClosed(r)); } catch (e) {} return soft ? open : !open; }).sort(); return ds[0] || null; }
   function missedInspOffer(md) { /* v2.0m-dw: optional, never during a ride or the meter, once per day per app session */
     try { if (driverMidRide() || meterActive()) return; } catch (e) {}
@@ -4761,7 +4786,7 @@
     try { var fday = milesDay(), openRow = todayMilesRow(); /* v2.0m-ef: the open miles shift is CLOSED here (shiftClosed + shiftEndedAt), not left open until the next day */
       if (!(openRow && (Number(openRow.shiftStartAt) > 0 || shiftOpen(openRow)))) { var oi = openShiftDayInfo(); if (oi && oi.row) { openRow = oi.row; fday = oi.day; } else openRow = null; }
       if (openRow && (Number(openRow.shiftStartAt) > 0 || shiftOpen(openRow))) { var fnow = Date.now(), fat = Number(fl && fl.at) || 0;
-        closeLeftoverShift(openRow, fday, { now: fnow, endAt: fat > 0 && fat <= fnow ? fat : fnow, forced: { at: fl.at, by: fl.by || "God mode", reason: fl.reason || "" } }); persistMilesRow(openRow, fday); driverFlagMissing(fday, !dlDvirRec(fday, "post")); } } catch (e) {}
+        closeLeftoverShift(openRow, fday, { now: fnow, endAt: fat > 0 && fat <= fnow ? fat : fnow, forced: { at: fl.at, by: fl.by || "God mode", reason: fl.reason || "" } }); persistMilesRow(openRow, fday); driverFlagMissing(fday, !postTripDay(fday)); } } catch (e) {}
     try { releaseWakeLock(); } catch (e) {}
     state.presenceHoldUntil = Date.now() + 20000; /* v2.0m-ec */
     try { clearDriverPresence(); } catch (e) {}
@@ -4975,7 +5000,7 @@
         var now = Date.now();
         closeLeftoverShift(row, d, { now: now, why: "app opened next day; ending odometer and post-trip missing" }); /* v2.0m-ef: own start key, real stop time (never app-open time) */
         try { persistMilesRow(row, d); } catch (e) {}
-        driverFlagMissing(d, !dlDvirRec(d, "post"));
+        driverFlagMissing(d, !postTripDay(d));
         closedAny = true;
       }
     }
@@ -4986,7 +5011,7 @@
     state.loginGate = true; state.milesNeedStart = true; state.hubOpen = false; state.hubView = "menu"; state.meterOpen = false; state.screen = "home";
     return true;
   }
-  function postTripDay(d) { var r = dlDvirRec(d, "post"); return !!(r && Number(r.at) > 0); }
+  function postTripDay(d) { var r = postTripRecForDay(d); return !!(r && Number(r.at) > 0); }
   function driverFlagMissing(d, post, sessionOnly) {
     if (!syncOn()) return;
     var rec = { at: Date.now(), day: d, driver: driverPresenceId(), missingEndOdometer: !sessionOnly, missingPostTrip: !!post, autoClosed: true, why: sessionOnly ? "left signed in overnight without logging out" : "shift left open overnight; closed by the app" };
@@ -5011,9 +5036,15 @@
       try { var all = dlRec("dvir"); all[d] = all[d] || {}; if (!all[d].post || !(Number(all[d].post.at) > 0) || Number(p.at) >= Number(all[d].post.at)) all[d].post = p; localStorage.setItem(dlKey("dvir"), JSON.stringify(all)); } catch (e) {}
     };
     try {
+      var nd = addDaysYmd(d, 1);
       authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + d + "/post.json").then(function (r) { return r && r.ok ? r.json() : null; }).then(function (p) {
         if (postOk(p)) { rememberPost(p); if (sessionOnly) return; writeMissing(false); return; }
-        writeMissing(true);
+        return authFetch(databaseURL() + "/rides/DRVRHSLG/" + encodeURIComponent(driverPresenceId()) + "/dvir/" + nd + "/post.json").then(function (r2) { return r2 && r2.ok ? r2.json() : null; }).then(function (np) {
+          var map = {}; map[d] = { pre: dlDvirRec(d, "pre"), post: p }; map[nd] = { pre: dlDvirRec(nd, "pre"), post: np };
+          var hit = window.PCSDriverLog && typeof window.PCSDriverLog.postOnDay === "function" ? window.PCSDriverLog.postOnDay(map, d) : null;
+          if (postOk(hit)) { if (sessionOnly) return; writeMissing(false); return; }
+          writeMissing(true);
+        });
       }).catch(function () { writeMissing(true); });
     } catch (e) { writeMissing(true); }
   }
@@ -6591,6 +6622,9 @@
     var lede = closed
       ? "You logged out and closed the last shift. Enter a new opening odometer before miles count again. Miles while logged out stay personal (not counted). Today's GPS total so far stays on screen."
       : "Enter the starting odometer for today before you go online. Chicago calendar day.";
+    var lastOdo = null; try { lastOdo = lastKnownOdometer(activePlate()); } catch (eLo) { lastOdo = null; } /* v3.0c: opening odometer prefill */
+    var lastOdoPos = lastOdo != null && isFinite(Number(lastOdo)) && Number(lastOdo) > 0;
+    var openOdoVal = state.milesOdoDraft || (lastOdoPos ? String(Math.floor(Number(lastOdo))) : "");
     return restNote + (
       '<div class="card miles-gate" id="miles-gate">' +
       '<p class="tag">' + esc(tag) + "</p>" +
@@ -6609,9 +6643,10 @@
           '<label for="miles-stale-end-odo">Ending odometer (shift from ' + esc(stale.day) + ")</label>" +
           '<input id="miles-stale-end-odo" type="text" readonly inputmode="none" autocomplete="off" autocorrect="off" spellcheck="false" pattern="[0-9]*" class="meter-pad-input" data-npad="milesStaleDraft" required value="' + esc(state.milesStaleDraft || "") + '">' + numPadHtml("miles-stale-end-odo")
         : "") +
+      (lastOdoPos ? '<p class="fine" id="miles-start-last-odo">Last logged mileage: ' + esc(String(Math.floor(Number(lastOdo)))) + "</p>" : "") + /* v3.0c: last reading right above Opening odometer */
       '<label for="miles-start-odo">Opening odometer</label>' +
       '<input id="miles-start-odo" name="odo" type="text" readonly inputmode="none" autocomplete="off" autocorrect="off" spellcheck="false" pattern="[0-9]*" class="meter-pad-input" data-npad="milesOdoDraft" required value="' +
-      esc(state.milesOdoDraft || "") + '">' + numPadHtml("miles-start-odo") + /* v72u: in-app pad, the system keyboard never opens */
+      esc(openOdoVal) + '">' + numPadHtml("miles-start-odo") + /* v72u: in-app pad, the system keyboard never opens */
       '<p class="error" id="miles-odo-error" role="alert">' + esc(state.milesOdoError || "") + "</p>" +
       '<button class="btn" type="submit">Save and go online</button>' +
       "</form></div>"
@@ -25319,7 +25354,7 @@
   }
   window.__pcsQueue = {
     state: function () { return { join: qr.join, place: qr.place, inLine: qr.inLine, queued: !!state.qQueued, allBusy: qAllBusy(), ws: qr.ws, order: qd.order, token: !!qToken() }; },
-    dvirBlock: function () { return dvirBlock(); }, vmBlocks: function () { return vmBlocksNow(); }, manualBusy: function () { return qManualBusy(); }, offline: function () { return qOffline(); }, setOffline: qSetOffline, availFlow: availFlow, preTripDone: function () { return preTripDoneToday(); }, vehBlocks: function () { return vehAvailBlocks(); }, forceCheck: function () { return forceLogoutCheck(); }, endOfDay: function () { return endOfDay(); }, missedDay: function () { return missedPostDay(); }, onBreak: function () { return qOnBreak(); }, autoBreak: function () { return qAutoBreak(); }, autoBrkTick: function (now) { autoBrkTick(now); }, autoBrkState: function () { return { since: autoBrk.since, lat: autoBrk.lat, lng: autoBrk.lng }; }, hosBrkLog: function () { return hosReadBrk(); }, brkMotion: function (mph, now) { brkNoteMotion(mph, now); }, brkReset: function () { brkMotion = { stillSince: 0, fastSince: 0, lastAt: 0 }; }, autoBusy: function () { return qAutoBusy(); }, testLiveRide: function (v) { brkTestLive = v == null ? null : !!v; }, liveRide: function () { return brkLiveRide(); },
+    dvirBlock: function () { return dvirBlock(); }, vmBlocks: function () { return vmBlocksNow(); }, manualBusy: function () { return qManualBusy(); }, offline: function () { return qOffline(); }, setOffline: qSetOffline, availFlow: availFlow, preTripDone: function () { return preTripDoneToday(); }, vehBlocks: function () { return vehAvailBlocks(); }, forceCheck: function () { return forceLogoutCheck(); }, endOfDay: function () { return endOfDay(); }, missedDay: function () { return missedPostDay(); }, dvirSave: function (d, k, rec) { return driverLogData().onDvir(d, k, rec); }, onBreak: function () { return qOnBreak(); }, autoBreak: function () { return qAutoBreak(); }, autoBrkTick: function (now) { autoBrkTick(now); }, autoBrkState: function () { return { since: autoBrk.since, lat: autoBrk.lat, lng: autoBrk.lng }; }, hosBrkLog: function () { return hosReadBrk(); }, brkMotion: function (mph, now) { brkNoteMotion(mph, now); }, brkReset: function () { brkMotion = { stillSince: 0, fastSince: 0, lastAt: 0 }; }, autoBusy: function () { return qAutoBusy(); }, testLiveRide: function (v) { brkTestLive = v == null ? null : !!v; }, liveRide: function () { return brkLiveRide(); },
     offers: function () { return alertableOpenRides().map(function (r) { return r.code; }); }, poll: function () { qd.pollAt = 0; qDriverPoll(); qRiderPollOnce(); }, setOnRide: qSetManualBusy
   };
 
