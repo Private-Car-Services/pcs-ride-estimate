@@ -331,6 +331,12 @@
     }
     if (!meta.canSign || (day.upTo >= day.minutes && meta.inspDay !== day.day)) return head + '<div class="dl-insp" style="background:#fff;padding:12px">No Inspections</div>';
     var vd = (meta.vehDates && meta.vehDates()) || {}, pg = "", fl = fluidsDue(vd.fluids, meta.now, meta.fluidsDays), flNote = false;
+    var odoPrefill = ""; /* v3.0c: pre-trip opening odometer from odoNow, else last logged mileage; post-trip stays blank */
+    if (kind === "pre") {
+      var odoNowN = Number(meta.odoNow), lastOdoN = Number(meta.lastOdo);
+      if (meta.odoNow != null && isFinite(odoNowN) && odoNowN > 0) odoPrefill = String(Math.floor(odoNowN));
+      else if (meta.lastOdo != null && isFinite(lastOdoN) && lastOdoN > 0) odoPrefill = String(Math.floor(lastOdoN));
+    }
     return head + '<form id="dl-dvir-form" novalidate autocomplete="off" data-day="' + esc(day.day) + '" data-kind="' + kind + '" style="background:#fff;padding:10px;font-size:14px;color:#222">' +
       '<button type="button" id="dl-dvir-nodef" style="width:100%;padding:12px;margin-bottom:8px;border:0;border-radius:8px;background:#2e7d32;color:#fff;font-weight:700">No defects (mark all good)</button>' +
       DVIR.map(function (it) {
@@ -362,7 +368,7 @@
           '<p class="fine" style="margin:2px 0 0;font-size:12px;color:#555">Driving a different car (e.g. a rental)? Change the plate. That inspection then counts only for that plate.</p>'; })() +
       (kind === "post" && meta.inspDay === day.day ? '<label class="dl-stop-time" style="display:block;margin-top:8px;font-weight:700">What time did you stop driving last night? <input type="time" name="stopTime" id="dl-stop-time" required style="width:140px;min-height:40px;font-size:16px"></label>' : "") + /* v2.0m-t: late post-trip */
       '<p class="fine" id="dl-dvir-last-odo" style="margin:8px 0 2px;font-size:13px;color:#555">Last logged mileage: ' + esc(meta.lastOdo != null && isFinite(Number(meta.lastOdo)) && Number(meta.lastOdo) > 0 ? String(Math.floor(Number(meta.lastOdo))) : "\u2014") + "</p>" +
-      '<label style="display:block;margin-top:4px">' + (kind === "pre" ? "Odometer (opening odometer for this shift)" : "Odometer (ending odometer for this shift)") + ' <input type="text" inputmode="none" pattern="[0-9]*" name="odometer" id="dl-dvir-odo" data-odopad-in="1" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="7" value="' + esc(kind === "pre" && meta.odoNow != null && isFinite(Number(meta.odoNow)) ? String(Math.floor(Number(meta.odoNow))) : "") + '" style="width:140px"></label>' +
+      '<label style="display:block;margin-top:4px">' + (kind === "pre" ? "Odometer (opening odometer for this shift)" : "Odometer (ending odometer for this shift)") + ' <input type="text" inputmode="none" pattern="[0-9]*" name="odometer" id="dl-dvir-odo" data-odopad-in="1" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="7" value="' + esc(odoPrefill) + '" style="width:140px"></label>' +
       odoPadHtml() + /* v75z: big on-screen number pad (iPadOS ignores inputmode="numeric" and opens the full keyboard) */
       '<p style="margin:10px 0 4px">Driver signature</p><canvas id="dl-sig-pad" width="680" height="140" style="width:100%;height:140px;touch-action:none;display:block;background:#fafafa"></canvas><div style="border-top:1px solid #333"></div>' +
       '<p style="margin:8px 0;text-align:center"><a href="#" id="dl-sig-clear" style="color:#2f6fe0;text-decoration:none">Clear Signature</a></p>' +

@@ -6591,6 +6591,9 @@
     var lede = closed
       ? "You logged out and closed the last shift. Enter a new opening odometer before miles count again. Miles while logged out stay personal (not counted). Today's GPS total so far stays on screen."
       : "Enter the starting odometer for today before you go online. Chicago calendar day.";
+    var lastOdo = null; try { lastOdo = lastKnownOdometer(activePlate()); } catch (eLo) { lastOdo = null; } /* v3.0c: opening odometer prefill */
+    var lastOdoPos = lastOdo != null && isFinite(Number(lastOdo)) && Number(lastOdo) > 0;
+    var openOdoVal = state.milesOdoDraft || (lastOdoPos ? String(Math.floor(Number(lastOdo))) : "");
     return restNote + (
       '<div class="card miles-gate" id="miles-gate">' +
       '<p class="tag">' + esc(tag) + "</p>" +
@@ -6609,9 +6612,10 @@
           '<label for="miles-stale-end-odo">Ending odometer (shift from ' + esc(stale.day) + ")</label>" +
           '<input id="miles-stale-end-odo" type="text" readonly inputmode="none" autocomplete="off" autocorrect="off" spellcheck="false" pattern="[0-9]*" class="meter-pad-input" data-npad="milesStaleDraft" required value="' + esc(state.milesStaleDraft || "") + '">' + numPadHtml("miles-stale-end-odo")
         : "") +
+      (lastOdoPos ? '<p class="fine" id="miles-start-last-odo">Last logged mileage: ' + esc(String(Math.floor(Number(lastOdo)))) + "</p>" : "") + /* v3.0c: last reading right above Opening odometer */
       '<label for="miles-start-odo">Opening odometer</label>' +
       '<input id="miles-start-odo" name="odo" type="text" readonly inputmode="none" autocomplete="off" autocorrect="off" spellcheck="false" pattern="[0-9]*" class="meter-pad-input" data-npad="milesOdoDraft" required value="' +
-      esc(state.milesOdoDraft || "") + '">' + numPadHtml("miles-start-odo") + /* v72u: in-app pad, the system keyboard never opens */
+      esc(openOdoVal) + '">' + numPadHtml("miles-start-odo") + /* v72u: in-app pad, the system keyboard never opens */
       '<p class="error" id="miles-odo-error" role="alert">' + esc(state.milesOdoError || "") + "</p>" +
       '<button class="btn" type="submit">Save and go online</button>' +
       "</form></div>"
