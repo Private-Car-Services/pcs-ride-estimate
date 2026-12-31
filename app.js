@@ -1825,7 +1825,7 @@
       els.tierLine.textContent = '';
       if (els.airportLine) els.airportLine.hidden = true;
       els.lineItems.innerHTML = '';
-      els.totalAmount.textContent = 'Call for quote';
+      els.totalAmount.textContent = 'DM for quote';
       els.returnNote.hidden = true;
       els.callQuote.hidden = false;
       updateBooking(result);
