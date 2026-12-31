@@ -2219,6 +2219,18 @@
   }
 
   /** Writes the booking where God mode reads it. Resolves with the ride; rejects if it could not be saved. */
+  /* v2.0m-er rider blocklist: ask the pcs-pay Worker before the booking is written. The blocklist itself never reaches this page.
+     Resolves '' when booking may continue; resolves the friendly message when the Worker says blocked (403 blocked:true).
+     Any other answer or a network problem resolves '' (the Worker's own check on /deposit still applies). */
+  const WEB_BLOCK_MSG = "We're unable to complete this booking. Please contact Private Car Services.";
+  function webBlockCheck(probe) {
+    return fetchWithTimeout('https://pcs-pay.pcsrides.workers.dev/rider/block-check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(probe || {}),
+    }, 8000).then((res) => res.json().catch(() => ({})).then((d) => (res.status === 403 && d && d.blocked === true ? String(d.error || WEB_BLOCK_MSG) : '')))
+      .catch(() => '');
+  }
+  function escBlock(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
   function submitBooking(result, payChoice) {
     if (!syncDbUrl()) return Promise.reject(new Error('no-sync'));
     return freeRideCode(0).then((code) => {
@@ -2486,10 +2498,19 @@
         confirmBtn.textContent = 'Sending your booking…';
         showErr('');
         saveDraft();
-        submitBooking(result, payChoice).then((ride) => {
+        webBlockCheck({ phone: els.contactPhone.value.trim(), email: els.contactEmail.value.trim() }).then((blockedMsg) => {
+          if (blockedMsg) { const be = new Error(blockedMsg); be.riderBlocked = true; throw be; }
+          return submitBooking(result, payChoice);
+        }).then((ride) => {
           renderBookedStep(ride);
           if (panel.scrollIntoView) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }).catch(() => {
+        }).catch((err) => {
+          if (err && err.riderBlocked) {
+            confirmBtn.dataset.busy = '';
+            confirmBtn.textContent = 'Try again';
+            showErr(escBlock(err.message || WEB_BLOCK_MSG));
+            return;
+          }
           confirmBtn.dataset.busy = '';
           confirmBtn.textContent = 'Try again';
           showErr('We couldn’t send your booking just now. Tap <strong>Try again</strong>, or call <a href="tel:9362617878">936-261-7878</a> and we’ll book it for you.');
