@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Build the PCS Rides Android rider app.
 
-  python3 android-launch/scripts/build_android.py --repo . --debug-apk --release-aab
+  python3 android-launch/scripts/build_android.py --repo . --unsigned-aab
 
-Loads the live rider site (server.url) so the WebView origin stays
-https://private-car-services.github.io, which the pcs-pay Worker allows.
-Does not bundle the website and does not remove server.url.
+The iOS release bundles the site and removes server.url, which makes the
+WebView origin capacitor://localhost. The live pcs-pay Worker refuses that
+origin, https://localhost, and requests with no Origin. This Android build
+therefore keeps server.url on the live GitHub Pages site so quotes and
+payments still work. The Worker is not changed.
 
-Release signing reads PCS_UPLOAD_STORE_FILE / PASSWORD / KEY_ALIAS / KEY_PASSWORD
-from the environment. The keystore must live outside the repo.
+--unsigned-aab writes an unsigned release bundle for manual upload signing.
 """
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 LIVE_URL = "https://private-car-services.github.io/pcs-ride-estimate/"
@@ -72,41 +72,22 @@ def check_config(app_dir: Path) -> None:
     gradle = (app_dir / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
     if 'applicationId "com.pcsrides.rider"' not in gradle:
         errs.append("applicationId is not com.pcsrides.rider")
-    if "versionCode 1" not in gradle or 'versionName "1.0"' not in gradle:
-        errs.append("versionCode/versionName must be 1 / 1.0")
+    if "versionCode 2" not in gradle or 'versionName "1.0"' not in gradle:
+        errs.append("versionCode/versionName must be 2 / 1.0")
     variables = (app_dir / "android" / "variables.gradle").read_text(encoding="utf-8")
     if "targetSdkVersion = 36" not in variables or "compileSdkVersion = 36" not in variables:
         errs.append("targetSdk/compileSdk must be 36")
+    manifest = (app_dir / "android" / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    for banned in ("CAMERA", "READ_MEDIA_IMAGES", "READ_EXTERNAL_STORAGE", "POST_NOTIFICATIONS"):
+        if banned in manifest:
+            errs.append("manifest still declares " + banned)
     if errs:
         raise SystemExit("FAILED:\n  " + "\n  ".join(errs))
-    print("config checks ok: live origin, application id, version 1.0 (1), targetSdk 36")
+    print("config checks ok: live origin, application id, version 1.0 (2), targetSdk 36")
 
 
-def require_signing(env: dict) -> None:
-    missing = [k for k in (
-        "PCS_UPLOAD_STORE_FILE",
-        "PCS_UPLOAD_STORE_PASSWORD",
-        "PCS_UPLOAD_KEY_ALIAS",
-        "PCS_UPLOAD_KEY_PASSWORD",
-    ) if not env.get(k)]
-    if missing:
-        raise SystemExit("release signing needs environment variables: " + ", ".join(missing))
-    store = Path(env["PCS_UPLOAD_STORE_FILE"])
-    if not store.is_file():
-        raise SystemExit("keystore not found: %s" % store)
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        store.resolve().relative_to(repo_root)
-    except ValueError:
-        return
-    raise SystemExit("refusing to sign with a keystore inside the repo: %s" % store)
-
-
-def copy_artifact(src: Path, dest_dir: Path | None) -> Path:
-    if dest_dir is None:
-        return src
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / src.name
+def copy_artifact(src: Path, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest)
     print("copied", dest)
     return dest
@@ -115,20 +96,24 @@ def copy_artifact(src: Path, dest_dir: Path | None) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=".")
-    ap.add_argument("--debug-apk", action="store_true")
-    ap.add_argument("--release-aab", action="store_true")
-    ap.add_argument("--out", default="", help="optional directory to copy built artifacts into")
+    ap.add_argument("--unsigned-aab", action="store_true")
+    ap.add_argument("--out", default="", help="optional file path for the unsigned AAB")
     ap.add_argument("--skip-npm", action="store_true")
     args = ap.parse_args()
-    if not args.debug_apk and not args.release_aab:
-        args.debug_apk = True
-        args.release_aab = True
+    if not args.unsigned_aab:
+        args.unsigned_aab = True
 
     repo = Path(args.repo).resolve()
     app_dir = repo / "android-launch" / "rider"
     android_dir = app_dir / "android"
     env = sdk_env()
-    out = Path(args.out).resolve() if args.out else None
+    for key in (
+        "PCS_UPLOAD_STORE_FILE",
+        "PCS_UPLOAD_STORE_PASSWORD",
+        "PCS_UPLOAD_KEY_ALIAS",
+        "PCS_UPLOAD_KEY_PASSWORD",
+    ):
+        env.pop(key, None)
 
     if not args.skip_npm:
         run(["npm", "install"], cwd=app_dir, env=env)
@@ -138,22 +123,12 @@ def main() -> None:
     write_local_properties(android_dir, env)
     check_config(app_dir)
 
-    gradlew = android_dir / "gradlew"
-    if args.debug_apk:
-        run([str(gradlew), "assembleDebug"], cwd=android_dir, env=env)
-        apk = android_dir / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
-        if not apk.is_file():
-            raise SystemExit("debug APK missing: %s" % apk)
-        copy_artifact(apk, out)
-
-    if args.release_aab:
-        require_signing(env)
-        run([str(gradlew), "bundleRelease"], cwd=android_dir, env=env)
-        aab = android_dir / "app" / "build" / "outputs" / "bundle" / "release" / "app-release.aab"
-        if not aab.is_file():
-            raise SystemExit("release AAB missing: %s" % aab)
-        copy_artifact(aab, out)
-
+    run([str(android_dir / "gradlew"), "bundleRelease"], cwd=android_dir, env=env)
+    aab = android_dir / "app" / "build" / "outputs" / "bundle" / "release" / "app-release.aab"
+    if not aab.is_file():
+        raise SystemExit("release AAB missing: %s" % aab)
+    if args.out:
+        copy_artifact(aab, Path(args.out).resolve())
     print("build ok")
 
 

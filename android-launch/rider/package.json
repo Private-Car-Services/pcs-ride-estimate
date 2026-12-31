@@ -9,8 +9,6 @@
     "@capacitor/android": "8.7.2",
     "@capacitor/core": "8.7.2",
     "@capacitor/geolocation": "8.2.7",
-    "@capacitor/haptics": "8.0.3",
-    "@capacitor/local-notifications": "8.3.2",
     "@capacitor/splash-screen": "8.0.3"
   },
   "devDependencies": {
