@@ -1,0 +1,20 @@
+{
+  "name": "pcs-rider",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/geolocation": "8.2.7",
+    "@capacitor/haptics": "8.0.3",
+    "@capacitor/local-notifications": "8.3.2",
+    "@capacitor/splash-screen": "8.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "3.0.5",
+    "@capacitor/cli": "8.7.2"
+  }
+}

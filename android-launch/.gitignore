@@ -1,0 +1,13 @@
+rider/node_modules/
+rider/android/.gradle/
+rider/android/app/build/
+rider/android/build/
+rider/android/capacitor-cordova-android-plugins/build/
+rider/android/local.properties
+rider/android/captures/
+rider/android/.idea/
+rider/android/*.iml
+rider/android/app/*.iml
+*.jks
+*.keystore
+keystore.properties
