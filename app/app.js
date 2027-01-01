@@ -17798,56 +17798,64 @@
     if (!M.prepaid && M.schedId) endPaidRecheck(M); /* v2.0m-dy: ask Square (Worker) fresh; Pay now waits for the answer */
     if (!M.prepaid && meterKindOf(M) !== "comparison") meterSchedulePoll(METER_POLL_MS); /* v2.0m-e: no pay poll on a Comparison ride */ /* the rider may pay from their meter page (saved card): flip to Paid by itself */
   }
-  /* v3.0d (Matthew 12/31): after End ride EVERY ride stays on the close-out until the driver taps Done.
-     Numbers come from Square order line items (pickup time / From-To notes) when those are on the invoice, else from this
-     ride's own meter. Unknown stays blank. Never invent a fare, never mark paid on tap. */
+  /* v3.0d (Matthew 12/31 / Harry review): after End ride EVERY ride stays on the close-out until Done.
+     Invoiced trip amounts come from sqInvoice.lines + sqInvoice.leg.lineIdx (Square order lines, in order).
+     Older cards with only legacy leg {n, of, subtotalCents, taxCents} use that. If neither, trip amounts stay blank.
+     Meter numbers may show separately labeled Meter. Never invent a fare, never mark paid on tap.
+     Cash recorded in the app counts as settled. */
   function closeoutCents(v) { return v != null && v !== "" && isFinite(+v) ? Math.round(+v) : null; }
   function closeoutMoney(c) { return c == null ? "\u2014" : money(c); }
   function closeoutRow(label, cents, id) {
     return '<div class="money-row"' + (id ? ' id="' + esc(id) + '"' : "") + '><span>' + esc(label) + "</span><span>" + esc(closeoutMoney(cents)) + "</span></div>";
   }
-  function sqLineItemsOf(q) {
+  function sqLinesOf(q) {
     if (!q || typeof q !== "object") return [];
-    var raw = q.lineItems || q.line_items || q.items || null;
-    if (!raw && q.order && typeof q.order === "object") raw = q.order.lineItems || q.order.line_items || null;
+    var raw = q.lines || q.lineItems || q.line_items || null;
     if (!raw) return [];
     var list = Array.isArray(raw) ? raw : Object.keys(raw).map(function (k) { return raw[k]; });
     return list.filter(function (x) { return x && typeof x === "object"; });
   }
-  function sqLineText(it) {
-    return [it.name, it.note, it.notes, it.description, it.variation_name, it.variationName].map(function (x) { return String(x || ""); }).join(" ");
+  function sqLineItemsOf(q) { return sqLinesOf(q); }
+  function closeoutLineKind(line) {
+    var name = String((line && line.name) || "");
+    if (/per mile|\/\s*mi\b/i.test(name)) return "mile";
+    if (/additional per passenger|extra passenger|additional passenger|additional rider|extra rider/i.test(name)) return "extra";
+    if (/one way|base fare|\bbase\b|service/i.test(name)) return "base";
+    return "other";
   }
-  function sqLineAmount(it) {
-    var m = it.gross_sales_money || it.total_money || it.base_price_money || it.amount_money || null;
-    if (m && m.amount != null) return closeoutCents(m.amount);
-    if (it.amountCents != null) return closeoutCents(it.amountCents);
-    if (it.totalCents != null) return closeoutCents(it.totalCents);
-    if (it.grossSalesCents != null) return closeoutCents(it.grossSalesCents);
-    return null;
+  function closeoutLineGross(line) {
+    if (!line) return null;
+    if (line.grossCents != null) return closeoutCents(line.grossCents);
+    var qty = line.qty != null && isFinite(+line.qty) ? +line.qty : null, unit = closeoutCents(line.unitCents);
+    if (qty != null && unit != null) return Math.round(qty * unit);
+    return closeoutCents(line.amountCents);
   }
-  function sqLineTax(it) {
-    if (it.taxCents != null) return closeoutCents(it.taxCents);
-    var t = it.total_tax_money || it.tax_money;
-    if (t && t.amount != null) return closeoutCents(t.amount);
-    return null;
+  function closeoutSiblingSq(r) {
+    if (!r) return null;
+    var want = invoiceNoOf(r), list = state.scheduledRides || [], i;
+    if (!want) return null;
+    for (i = 0; i < list.length; i += 1) {
+      var x = list[i], s = x && x.sqInvoice && typeof x.sqInvoice === "object" ? x.sqInvoice : null;
+      if (s && invoiceNoOf(x) === want && sqLinesOf(s).length) return s;
+    }
+    return r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
   }
-  function closeoutIsPaxLine(txt) { return /extra passenger|additional passenger|additional rider|extra rider|\bpax\b/i.test(txt) && !/\btrip\s*\d/i.test(txt); }
-  function closeoutParseLegNote(txt) {
-    var out = { baseCents: null, miles: null, rateCents: null, mileCents: null, taxCents: null, totalCents: null, time: "", from: "", to: "" };
-    var bm = /\$?\s*(\d+(?:\.\d{1,2})?)\s*base/i.exec(txt) || /base\s*\$?\s*(\d+(?:\.\d{1,2})?)/i.exec(txt);
-    if (bm) out.baseCents = Math.round(Number(bm[1]) * 100);
-    var mm = /(\d+(?:\.\d+)?)\s*(?:mi|miles)\b/i.exec(txt);
-    if (mm) out.miles = Number(mm[1]);
-    var rm = /(?:x|×|\*)\s*\$?\s*(\d+(?:\.\d{1,2})?)/i.exec(txt) || /\$\s*(\d+(?:\.\d{1,2})?)\s*\/\s*mi/i.exec(txt);
-    if (rm) out.rateCents = Math.round(Number(rm[1]) * 100);
-    if (out.miles != null && out.rateCents != null) out.mileCents = Math.round(out.miles * out.rateCents);
-    var tm = /\$?\s*(\d+(?:\.\d{1,2})?)\s*tax/i.exec(txt) || /tax\s*\$?\s*(\d+(?:\.\d{1,2})?)/i.exec(txt);
-    if (tm) out.taxCents = Math.round(Number(tm[1]) * 100);
-    var time = /(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i.exec(txt);
-    if (time) out.time = time[1].replace(/\s+/g, " ").toUpperCase();
-    var ft = /from\s+(.+?)\s+to\s+(.+?)(?:\s*[·|,;]|$)/i.exec(txt);
-    if (ft) { out.from = ft[1].trim(); out.to = ft[2].trim(); }
-    return out;
+  function closeoutInvoiceOf(M) {
+    var r = null; try { r = M && M.schedId ? schedFind(M.schedId) : null; } catch (e) { r = null; }
+    var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    if ((!q || !sqLinesOf(q).length) && r) {
+      var sib = closeoutSiblingSq(r);
+      if (sib && sqLinesOf(sib).length) q = Object.assign({}, q || {}, { lines: sib.lines || sib.lineItems, extrasCents: q && q.extrasCents != null ? q.extrasCents : sib.extrasCents, totalCents: q && q.totalCents != null ? q.totalCents : sib.totalCents, number: (q && q.number) || sib.number, status: (q && q.status) || sib.status, paid: q && q.paid != null ? q.paid : sib.paid, public_url: (q && q.public_url) || sib.public_url });
+    }
+    return { ride: r, sq: q };
+  }
+  function closeoutTripOf(M, r) {
+    var of = invoiceTripOf(state.scheduledRides || [], r);
+    var leg = r && r.sqInvoice && r.sqInvoice.leg && typeof r.sqInvoice.leg === "object" ? r.sqInvoice.leg : null;
+    if (leg && leg.n && leg.of) return { n: Math.round(+leg.n), of: Math.round(+leg.of) };
+    if (M && M.pay && M.pay.tripN) return { n: M.pay.tripN, of: M.pay.tripOf || of.of };
+    if (r && r.tripN) return { n: r.tripN, of: r.tripOf || of.of };
+    return of;
   }
   function closeoutRideTime(r, M) {
     var raw = (r && (r.start || r.pickupTime)) || "";
@@ -17855,7 +17863,7 @@
     if (!isFinite(t) && M && M.startedAt) t = Number(M.startedAt);
     if (!isFinite(t)) return "";
     try {
-      return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).format(new Date(t)).replace(/\s+/g, " ").toUpperCase();
+      return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).format(new Date(t)).replace(/\s+/g, " ").toLowerCase();
     } catch (e) { return ""; }
   }
   function closeoutAddrHit(hay, addr) {
@@ -17865,80 +17873,95 @@
     var street = addr.replace(/^\d+\s+/, "");
     return street.length >= 6 && hay.indexOf(street) >= 0;
   }
-  function closeoutMatchLine(items, r, M, tripN) {
-    var time = closeoutRideTime(r, M), pick = (r && r.pickup) || (M && M.pickupAddress) || "", drop = (r && r.dropoff) || (M && M.dropAddress) || "";
-    var scored = [], i;
-    for (i = 0; i < items.length; i += 1) {
-      var it = items[i], txt = sqLineText(it);
-      if (closeoutIsPaxLine(txt)) continue;
-      var p = closeoutParseLegNote(txt), score = 0;
-      if (time && p.time && (p.time.indexOf(time) >= 0 || time.indexOf(p.time) >= 0)) score += 4;
-      if (closeoutAddrHit(txt, pick) || closeoutAddrHit(p.from, pick)) score += 3;
-      if (closeoutAddrHit(txt, drop) || closeoutAddrHit(p.to, drop)) score += 3;
-      if (tripN && new RegExp("\\btrip\\s*" + tripN + "\\b", "i").test(txt)) score += 2;
-      if (score) scored.push({ it: it, txt: txt, p: p, score: score });
+  function closeoutInferLineIdx(lines, r, M, trip) {
+    var time = closeoutRideTime(r, M), pick = (r && r.pickup) || "", drop = (r && r.dropoff) || "";
+    var groups = [], i, cur = null;
+    for (i = 0; i < lines.length; i += 1) {
+      var kind = closeoutLineKind(lines[i]);
+      if (kind === "extra") continue;
+      if (kind === "base" || !cur) { cur = { idx: [i], score: 0 }; groups.push(cur); }
+      else cur.idx.push(i);
+      var txt = String(lines[i].name || "") + " " + String(lines[i].note || "");
+      if (time && txt.toLowerCase().indexOf(time.replace(/^0/, "")) >= 0) cur.score += 4;
+      if (closeoutAddrHit(txt, pick) || closeoutAddrHit(txt, drop)) cur.score += 3;
     }
-    scored.sort(function (a, b) { return b.score - a.score; });
-    return scored.length && scored[0].score >= 3 ? scored[0] : null;
+    if (trip && trip.n >= 1 && groups[trip.n - 1]) return groups[trip.n - 1].idx;
+    groups.sort(function (a, b) { return b.score - a.score; });
+    return groups.length && groups[0].score >= 3 ? groups[0].idx : null;
   }
-  function closeoutInvoiceOf(M) {
-    var r = null; try { r = M && M.schedId ? schedFind(M.schedId) : null; } catch (e) { r = null; }
-    var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
-    var v = M && M.schedId && typeof verInv !== "undefined" ? verInv[M.schedId] : null;
-    if (v && v.lineItems && q) q = Object.assign({}, q, { lineItems: q.lineItems || q.line_items || v.lineItems });
-    else if (v && v.lineItems && !q) q = { lineItems: v.lineItems };
-    var sib = r ? rideSqOf(r) : null;
-    if ((!q || !sqLineItemsOf(q).length) && sib && sib !== (r && r.sqInvoice)) q = Object.assign({}, q || {}, sib, { lineItems: (q && (q.lineItems || q.line_items)) || sib.lineItems || sib.line_items });
-    return { ride: r, sq: q };
+  function closeoutCashSettled(M, r) {
+    if (M && M.pay && M.pay.method === "cash" && (M.status === "paid" || M.pay.status === "paid_other")) return true;
+    var pc = r && r.paidCash;
+    if (pc && typeof pc === "object" && pc.by === "driver" && pc.driverId && r.assignedDriverId && pc.driverId === r.assignedDriverId) return true;
+    var ov = r && r.paidCashOverride;
+    return !!(ov && typeof ov === "object" && String(ov.reason || "").trim());
   }
-  function closeoutTripOf(M, r) {
-    var of = invoiceTripOf(state.scheduledRides || [], r);
-    if (M && M.pay && M.pay.tripN) return { n: M.pay.tripN, of: M.pay.tripOf || of.of };
-    if (r && r.tripN) return { n: r.tripN, of: r.tripOf || of.of };
-    return of;
+  function closeoutExtraLabel(line) {
+    var qty = line && line.qty != null && String(line.qty).trim() !== "" ? String(line.qty).trim() : "";
+    var unit = closeoutCents(line && line.unitCents);
+    var name = /passenger/i.test(String((line && line.name) || "")) ? "Extra passenger" : String((line && line.name) || "Extra").trim();
+    if (qty && unit != null) return name + " " + qty + " \u00d7 " + money(unit);
+    return name;
   }
   function closeoutNumbers(M) {
     var blank = { source: "", baseCents: null, miles: null, rateCents: null, mileCents: null, waitCents: null, taxCents: null, legSubCents: null, legTotalCents: null,
-      extras: [], invoiceNo: "", invoiceTotalCents: null, invoiceSubCents: null, invoiceTaxCents: null, tipCents: null, grandCents: null, paid: false, tripN: 0, tripOf: 0, payUrl: "", receiptUrl: "" };
+      extras: [], invoiceNo: "", invoiceTotalCents: null, invoiceSubCents: null, invoiceTaxCents: null, tipCents: null, grandCents: null, paid: false, cashSettled: false,
+      tripN: 0, tripOf: 0, payUrl: "", receiptUrl: "", meterTotalCents: null };
     if (!M) return blank;
     var inv = closeoutInvoiceOf(M), r = inv.ride, q = inv.sq, trip = closeoutTripOf(M, r);
     var no = ""; try { no = rideInvoiceDisplayNo((r && (r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber)) || (q && (q.number || q.invoiceNumber)) || (M.prepaid && M.prepaid.invoiceNo) || ""); } catch (e) { no = ""; }
-    var paid = false;
-    try { paid = !!(endSquarePaid(M) || (M.prepaid && M.prepaid.squarePaid) || (q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID") && invNorm(q.number || q.invoiceNumber || "") === invNorm(no))); } catch (e2) { paid = false; }
-    var items = sqLineItemsOf(q), extras = [], i;
-    for (i = 0; i < items.length; i += 1) {
-      var tx = sqLineText(items[i]);
-      if (!closeoutIsPaxLine(tx)) continue;
-      var ea = sqLineAmount(items[i]), et = sqLineTax(items[i]);
-      extras.push({ label: String(items[i].name || "Extra passenger").trim() || "Extra passenger", amountCents: ea, taxCents: et, totalCents: ea != null && et != null ? ea + et : (items[i].totalCents != null ? closeoutCents(items[i].totalCents) : null) });
-    }
-    var hit = items.length ? closeoutMatchLine(items, r, M, trip.n) : null;
+    var cashSettled = closeoutCashSettled(M, r);
+    var paid = cashSettled;
+    try { paid = paid || !!(endSquarePaid(M) || (M.prepaid && M.prepaid.squarePaid) || (q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID") && invNorm(q.number || q.invoiceNumber || "") === invNorm(no))); } catch (e2) {}
+    var lines = sqLinesOf(q), extras = [], i, used = {};
+    var legMeta = (r && r.sqInvoice && r.sqInvoice.leg) || (q && q.leg) || null;
+    var lineIdx = legMeta && Array.isArray(legMeta.lineIdx) ? legMeta.lineIdx.map(function (x) { return Math.round(+x); }).filter(function (x) { return x >= 0; }) : null;
+    if ((!lineIdx || !lineIdx.length) && lines.length) lineIdx = closeoutInferLineIdx(lines, r, M, trip);
     var leg = { source: "", baseCents: null, miles: null, rateCents: null, mileCents: null, waitCents: null, taxCents: null, legSubCents: null, legTotalCents: null };
-    if (hit) {
-      var parsed = hit.p, amt = sqLineAmount(hit.it), taxL = sqLineTax(hit.it);
-      leg.source = "square";
-      leg.baseCents = parsed.baseCents;
-      leg.miles = parsed.miles;
-      leg.rateCents = parsed.rateCents;
-      leg.mileCents = parsed.mileCents;
-      if (amt != null) leg.legSubCents = amt; /* Square's own line amount; never rebuilt from a missing part */
-      else if (leg.baseCents != null && leg.mileCents != null) leg.legSubCents = leg.baseCents + leg.mileCents;
-      leg.taxCents = taxL != null ? taxL : parsed.taxCents;
-      leg.legTotalCents = leg.legSubCents != null && leg.taxCents != null ? leg.legSubCents + leg.taxCents : (hit.it.totalCents != null ? closeoutCents(hit.it.totalCents) : null);
-    } else {
-      var f = null; try { f = M.fare || meterFare(M); } catch (e3) { f = M.fare || null; }
-      if (f && (f.base != null || f.sub != null || f.total != null)) {
-        leg.source = "meter";
-        leg.baseCents = closeoutCents(f.base);
-        leg.miles = f.miles != null && isFinite(+f.miles) ? Math.round(+f.miles * 100) / 100 : null;
-        leg.rateCents = closeoutCents(M.perMileCents);
-        leg.mileCents = closeoutCents(f.mileCents);
-        leg.waitCents = closeoutCents(f.waitCents);
-        leg.taxCents = closeoutCents(f.tax);
-        leg.legSubCents = closeoutCents(f.cashDiscCents ? f.cashFareShownCents : f.sub);
-        leg.legTotalCents = closeoutCents(f.total);
+    if (lines.length && lineIdx && lineIdx.length) {
+      var taxSum = 0, taxAny = false, totSum = 0, totAny = false, subSum = 0, subAny = false;
+      for (i = 0; i < lineIdx.length; i += 1) {
+        var li = lineIdx[i], line = lines[li];
+        if (!line) continue;
+        used[li] = 1;
+        var kind = closeoutLineKind(line), gross = closeoutLineGross(line), taxL = line.taxCents != null ? closeoutCents(line.taxCents) : null, totL = line.totalCents != null ? closeoutCents(line.totalCents) : null;
+        if (kind === "base" && leg.baseCents == null) leg.baseCents = gross != null ? gross : closeoutCents(line.unitCents);
+        if (kind === "mile") {
+          if (line.qty != null && isFinite(+line.qty)) leg.miles = +line.qty;
+          if (line.unitCents != null) leg.rateCents = closeoutCents(line.unitCents);
+          leg.mileCents = gross;
+        }
+        if (taxL != null) { taxSum += taxL; taxAny = true; }
+        if (totL != null) { totSum += totL; totAny = true; }
+        if (gross != null) { subSum += gross; subAny = true; }
       }
+      leg.source = "square_lines";
+      leg.taxCents = taxAny ? taxSum : (legMeta && legMeta.taxCents != null ? closeoutCents(legMeta.taxCents) : null);
+      leg.legSubCents = legMeta && legMeta.subtotalCents != null ? closeoutCents(legMeta.subtotalCents) : (subAny ? subSum : null);
+      leg.legTotalCents = legMeta && legMeta.totalCents != null ? closeoutCents(legMeta.totalCents) : (totAny ? totSum : (leg.legSubCents != null && leg.taxCents != null ? leg.legSubCents + leg.taxCents : null));
+    } else if (legMeta && (legMeta.subtotalCents != null || legMeta.taxCents != null || legMeta.totalCents != null)) {
+      leg.source = "legacy_leg";
+      leg.legSubCents = closeoutCents(legMeta.subtotalCents);
+      leg.taxCents = closeoutCents(legMeta.taxCents);
+      leg.legTotalCents = legMeta.totalCents != null ? closeoutCents(legMeta.totalCents) : (leg.legSubCents != null && leg.taxCents != null ? leg.legSubCents + leg.taxCents : null);
     }
+    var tied = {};
+    (state.scheduledRides || []).forEach(function (row) {
+      var lg = row && row.sqInvoice && row.sqInvoice.leg;
+      if (!lg || invoiceNoOf(row) !== invoiceNoOf(r) || !Array.isArray(lg.lineIdx)) return;
+      lg.lineIdx.forEach(function (ix) { tied[Math.round(+ix)] = 1; });
+    });
+    if (lineIdx) lineIdx.forEach(function (ix) { tied[ix] = 1; });
+    for (i = 0; i < lines.length; i += 1) {
+      if (tied[i] || closeoutLineKind(lines[i]) === "base" || closeoutLineKind(lines[i]) === "mile") continue;
+      if (closeoutLineKind(lines[i]) !== "extra" && closeoutLineKind(lines[i]) !== "other") continue;
+      if (closeoutLineKind(lines[i]) === "other" && tied[i]) continue;
+      if (closeoutLineKind(lines[i]) !== "extra" && Object.keys(tied).length) continue;
+      extras.push({ label: closeoutExtraLabel(lines[i]), qty: lines[i].qty, unitCents: closeoutCents(lines[i].unitCents), amountCents: closeoutLineGross(lines[i]), taxCents: lines[i].taxCents != null ? closeoutCents(lines[i].taxCents) : null, totalCents: lines[i].totalCents != null ? closeoutCents(lines[i].totalCents) : null });
+    }
+    if (!extras.length && q && q.extrasCents != null && closeoutCents(q.extrasCents) > 0) extras.push({ label: "Extras", amountCents: null, taxCents: null, totalCents: closeoutCents(q.extrasCents) });
+    var meterTotal = null;
+    try { var mf = M.fare || meterFare(M); if (mf && mf.total != null) meterTotal = closeoutCents(mf.total); } catch (eM) { meterTotal = M.fare && M.fare.total != null ? closeoutCents(M.fare.total) : null; }
     var invTot = q ? closeoutCents(q.totalCents) : null;
     var invSub = q ? closeoutCents(q.subtotalCents) : null;
     var invTax = q ? closeoutCents(q.taxCents) : null;
@@ -17946,35 +17969,36 @@
     if (invSub == null && M.prepaid && M.prepaid.amountCents != null) invSub = closeoutCents(M.prepaid.amountCents);
     if (invTax == null && M.prepaid && M.prepaid.taxCents != null) invTax = closeoutCents(M.prepaid.taxCents);
     if (invTot == null && invSub != null && invTax != null) invTot = invSub + invTax;
-    if (invTot == null && !no) invTot = leg.legTotalCents;
+    if (invTot == null && !no) invTot = meterTotal;
     var tip = null;
     if (paid && q && q.tipCents != null) tip = closeoutCents(q.tipCents);
     if (paid && tip == null && M.pay && M.pay.tipCents != null) tip = closeoutCents(M.pay.tipCents);
-    var totPlus = invTot != null ? invTot : (invSub != null && invTax != null ? invSub + invTax : leg.legTotalCents);
+    var totPlus = invTot != null ? invTot : (invSub != null && invTax != null ? invSub + invTax : (no ? null : meterTotal));
     var grand = totPlus != null && tip != null ? totPlus + tip : (paid && q && q.paidTotalCents != null ? closeoutCents(q.paidTotalCents) : null);
     if (paid && q && q.paidTotalCents != null && tip != null && totPlus != null && closeoutCents(q.paidTotalCents) !== totPlus + tip) { tip = null; grand = null; }
     var payUrl = ""; try { payUrl = rideSquareHttps(rideCustomerPayUrl(r || {})); } catch (e4) { payUrl = ""; }
     var receipt = ""; try { receipt = rideSquareHttps((q && (q.receipt_url || q.receiptUrl)) || (r && r.receiptUrl) || ""); } catch (e5) { receipt = ""; }
     return { source: leg.source, baseCents: leg.baseCents, miles: leg.miles, rateCents: leg.rateCents, mileCents: leg.mileCents, waitCents: leg.waitCents,
       taxCents: leg.taxCents, legSubCents: leg.legSubCents, legTotalCents: leg.legTotalCents, extras: extras, invoiceNo: no, invoiceTotalCents: invTot,
-      invoiceSubCents: invSub, invoiceTaxCents: invTax, tipCents: tip, grandCents: grand, paid: paid, tripN: trip.n || 0, tripOf: trip.of || 0, payUrl: payUrl, receiptUrl: receipt, totalPlusTaxCents: totPlus };
+      invoiceSubCents: invSub, invoiceTaxCents: invTax, tipCents: tip, grandCents: grand, paid: paid, cashSettled: cashSettled, tripN: trip.n || 0, tripOf: trip.of || 0,
+      payUrl: payUrl, receiptUrl: receipt, totalPlusTaxCents: totPlus, meterTotalCents: no ? meterTotal : null };
   }
   function closeoutNumbersHtml(M) {
     var n = closeoutNumbers(M), trip = tripLabel(n.tripN, n.tripOf);
     var html = '<div class="card" id="meter-closeout-numbers">';
-    if (n.invoiceNo) html += '<p class="meter-sub" id="meter-closeout-inv">Invoice #' + esc(n.invoiceNo) + (trip ? " \u00b7 " + esc(trip) : "") + " \u00b7 " + (n.paid ? "Paid" : "Unpaid") + "</p>";
+    if (n.invoiceNo) html += '<p class="meter-sub" id="meter-closeout-inv">Invoice #' + esc(n.invoiceNo) + (trip ? " \u00b7 " + esc(trip) : "") + " \u00b7 " + (n.paid ? (n.cashSettled ? "Paid cash" : "Paid") : "Unpaid") + "</p>";
     else if (trip) html += '<p class="meter-sub" id="meter-closeout-trip">' + esc(trip) + "</p>";
-    html += '<p class="fine" id="meter-closeout-src">' + (n.source === "square" ? "This trip \u00b7 Square invoice lines" : n.source === "meter" ? "This trip \u00b7 meter" : "This trip") + "</p>";
+    html += '<p class="fine" id="meter-closeout-src">' + (n.source === "square_lines" ? "This trip \u00b7 Square invoice lines" : n.source === "legacy_leg" ? "This trip \u00b7 invoice leg" : "This trip") + "</p>";
     html += closeoutRow("Base fare", n.baseCents, "meter-closeout-base");
     var mileLab = n.miles != null && n.rateCents != null ? ("Miles " + n.miles + " \u00d7 " + money(n.rateCents)) : "Miles \u00d7 rate";
     html += closeoutRow(mileLab, n.mileCents, "meter-closeout-miles");
-    if (n.waitCents) html += closeoutRow("Stopped / slow", n.waitCents, "meter-closeout-wait");
     html += closeoutRow("Tax", n.taxCents, "meter-closeout-tax");
     html += closeoutRow("This trip total", n.legTotalCents, "meter-closeout-leg");
     (n.extras || []).forEach(function (x, i) {
-      html += closeoutRow(x.label + (x.totalCents != null && x.amountCents != null ? " (with tax)" : ""), x.totalCents != null ? x.totalCents : x.amountCents, "meter-closeout-extra-" + i);
+      html += closeoutRow(x.label + (x.totalCents != null ? " (with tax)" : ""), x.totalCents != null ? x.totalCents : x.amountCents, "meter-closeout-extra-" + i);
     });
     if (n.invoiceNo) html += closeoutRow("Invoice total", n.invoiceTotalCents, "meter-closeout-inv-total");
+    if (n.meterTotalCents != null) html += closeoutRow("Meter", n.meterTotalCents, "meter-closeout-meter");
     html += '<span class="pcs-prepaid-totals" id="meter-closeout-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
       [["Total plus tax", n.totalPlusTaxCents, "ptot-total"], ["Tip", n.tipCents, "ptot-tip"], ["Grand total", n.grandCents, "ptot-grand"]].map(function (x) {
         return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(closeoutMoney(x[1])) + "</span></span>";
@@ -17984,6 +18008,7 @@
   }
   function closeoutStatusHtml(M) {
     var n = closeoutNumbers(M);
+    if (n.cashSettled) return '<p class="meter-paid" id="meter-closeout-status">Paid: cash, collected by you</p><p class="meter-sub">Nothing to collect from the rider.</p>';
     if (n.paid && n.invoiceNo) return '<p class="meter-paid" id="meter-closeout-status">Paid by invoice #' + esc(n.invoiceNo) + "</p><p class=\"meter-sub\">Nothing to collect from the rider.</p>";
     if (n.invoiceNo) return '<p class="meter-paid" id="meter-closeout-status" style="color:#f0d48a">Invoiced \u00b7 unpaid' + (n.invoiceTotalCents != null ? " \u00b7 " + money(n.invoiceTotalCents) : "") + "</p>";
     if (M && M.pay && (M.pay.status === "paid_other" || M.pay.method === "cash")) return '<p class="meter-paid" id="meter-closeout-status">Paid: cash, collected by you</p>';
