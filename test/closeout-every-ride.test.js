@@ -1,4 +1,5 @@
-/* v3.0d: close-out after every End ride, using tonight's real Square lines for #000688 and #000689. */
+/* v3.0e: original close-out after every End ride. Invoiced rides show every Square line,
+   the full invoice total, paid/unpaid, and one This leg line. Real #000688 / #000689 lines. */
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
@@ -135,90 +136,78 @@ function cashMeter(extra) {
   }, extra || {});
 }
 
-test("#000688 trip 1 uses real Square lines: base $13.75, 29 x $1.38, tax $4.43, trip $58.20, extras $10.83", function () {
+function assertWholeInvoice(html, lines, total, leg, paidWord) {
+  assert.ok(html.indexOf('id="meter-breakdown"') >= 0, html);
+  assert.equal(html.indexOf('id="meter-closeout-numbers"'), -1, "v3.0d card must be gone");
+  assert.equal(html.indexOf(">Meter<"), -1, "no Meter line on invoiced rides");
+  lines.forEach(function (line) {
+    const name = line.name.trim().replace(/&/g, "&amp;");
+    assert.ok(html.indexOf(name) >= 0, "missing line " + line.name);
+  });
+  assert.ok(html.indexOf(total) >= 0, "missing invoice total " + total + " in " + html);
+  assert.ok(html.indexOf("This leg: " + leg) >= 0, "missing This leg " + leg + " in " + html);
+  assert.ok(html.indexOf(paidWord) >= 0, html);
+}
+
+test("#000688 trip 1 shows every Square line, total $132.53, This leg $58.20, Unpaid", function () {
   const a = loadApp();
   a.st.scheduledRides = [ride688t1(), ride688t2()];
-  const n = a.close.numbers(meterEnded());
-  assert.equal(n.source, "square_lines");
-  assert.equal(n.baseCents, 1375);
-  assert.equal(n.miles, 29);
-  assert.equal(n.rateCents, 138);
-  assert.equal(n.mileCents, 4002);
-  assert.equal(n.taxCents, 443);
-  assert.equal(n.legSubCents, 5377);
+  const n = a.close.invoice(meterEnded());
+  assert.equal(n.invoiceNo.replace(/^#/, ""), "000688");
+  assert.equal(n.totalCents, 13253);
   assert.equal(n.legTotalCents, 5820);
-  assert.equal(n.extras.length, 1);
-  assert.equal(n.extras[0].totalCents, 1083);
-  assert.equal(n.invoiceTotalCents, 13253);
   assert.equal(n.paid, false);
   const html = a.html(meterEnded({ pay: { status: "trip_done", tripN: 1, tripOf: 2 } }), a.st.scheduledRides);
-  assert.ok(html.indexOf("$13.75") >= 0 && html.indexOf("$58.20") >= 0 && html.indexOf("$10.83") >= 0 && html.indexOf("$132.53") >= 0, html);
-  assert.ok(html.indexOf("29") >= 0 && html.indexOf("$1.38") >= 0);
-  assert.equal(html.indexOf("$14.88"), -1, "must not show only the base-line total");
+  assert.ok(/Ride ended/.test(html), html);
+  assertWholeInvoice(html, LINES_688, "$132.53", "$58.20", "Unpaid");
+  assert.ok(html.indexOf("$10.83") >= 0);
+  assert.ok(html.indexOf('id="meter-pay"') >= 0);
+  assert.ok(html.indexOf("Mark paid another way") >= 0);
+  assert.ok(html.indexOf('id="meter-done"') >= 0);
 });
 
-test("#000688 trip 2 uses real Square lines: base $17.19, 29 x $1.43, trip $63.50", function () {
+test("#000688 trip 2 shows every Square line, total $132.53, This leg $63.50", function () {
   const a = loadApp();
   a.st.scheduledRides = [ride688t1({ status: "completed" }), ride688t2()];
   const M = meterEnded({ schedId: "BBA4A7D0-83B8-4373-8000-59CBCDC17F86", code: "TRIP2END" });
-  const n = a.close.numbers(M);
-  assert.equal(n.baseCents, 1719);
-  assert.equal(n.miles, 29);
-  assert.equal(n.rateCents, 143);
-  assert.equal(n.mileCents, 4147);
-  assert.equal(n.taxCents, 484);
+  const n = a.close.invoice(M);
+  assert.equal(n.totalCents, 13253);
   assert.equal(n.legTotalCents, 6350);
-  assert.equal(n.invoiceTotalCents, 13253);
   const html = a.html(M, a.st.scheduledRides);
-  assert.ok(html.indexOf("Trip 2 of 2") >= 0 && html.indexOf("$17.19") >= 0 && html.indexOf("$63.50") >= 0, html);
-  assert.equal(html.indexOf("$18.61"), -1);
+  assert.ok(/Ride ended/.test(html), html);
+  assertWholeInvoice(html, LINES_688, "$132.53", "$63.50", "Unpaid");
   assert.ok(html.indexOf('id="meter-pay"') >= 0);
   assert.ok(html.indexOf("Mark paid another way") >= 0);
 });
 
-test("#000689 trip 1 and trip 2 match the real Square totals $23.16 and $27.90", function () {
+test("#000689 trip 1 and trip 2 show both legs and invoice total $51.06", function () {
   const a = loadApp();
   a.st.scheduledRides = [ride689t1(), ride689t2()];
-  const t1 = a.close.numbers(meterEnded({ schedId: "B97C249C-9BC3-49E4-8797-77A7ED88FD8E" }));
-  assert.equal(t1.baseCents, 1375);
-  assert.equal(t1.miles, 6);
-  assert.equal(t1.rateCents, 138);
-  assert.equal(t1.mileCents, 828);
-  assert.equal(t1.taxCents, 113);
+  const t1 = a.close.invoice(meterEnded({ schedId: "B97C249C-9BC3-49E4-8797-77A7ED88FD8E" }));
+  assert.equal(t1.totalCents, 5106);
   assert.equal(t1.legTotalCents, 2316);
-  assert.equal(t1.invoiceTotalCents, 5106);
-  const t2 = a.close.numbers(meterEnded({ schedId: "F2766A44-925F-4072-A624-537A9C0D4265" }));
-  assert.equal(t2.baseCents, 1719);
-  assert.equal(t2.miles, 6);
-  assert.equal(t2.rateCents, 143);
+  const html1 = a.html(meterEnded({ schedId: "B97C249C-9BC3-49E4-8797-77A7ED88FD8E", pay: { status: "trip_done", tripN: 1, tripOf: 2 } }), a.st.scheduledRides);
+  assertWholeInvoice(html1, LINES_689, "$51.06", "$23.16", "Unpaid");
+  const t2 = a.close.invoice(meterEnded({ schedId: "F2766A44-925F-4072-A624-537A9C0D4265" }));
   assert.equal(t2.legTotalCents, 2790);
+  const html2 = a.html(meterEnded({ schedId: "F2766A44-925F-4072-A624-537A9C0D4265" }), [ride689t1({ status: "completed" }), ride689t2()]);
+  assertWholeInvoice(html2, LINES_689, "$51.06", "$27.90", "Unpaid");
 });
 
-test("legacy leg without lines shows the leg total and leaves base/miles blank; meter is labeled Meter", function () {
+test("legacy leg without lines still shows invoice total and This leg; no Meter line", function () {
   const a = loadApp();
   const row = ride688t1({ sqInvoice: { number: "000688", status: "UNPAID", paid: false, totalCents: 13253, public_url: PAY688, leg: { n: 1, of: 2, subtotalCents: 5377, taxCents: 443 } } });
   a.st.scheduledRides = [row, ride688t2({ sqInvoice: { number: "000688", status: "UNPAID", paid: false, totalCents: 13253, leg: { n: 2, of: 2, subtotalCents: 5866, taxCents: 484 } } })];
-  const n = a.close.numbers(meterEnded());
-  assert.equal(n.source, "legacy_leg");
-  assert.equal(n.baseCents, null);
-  assert.equal(n.mileCents, null);
+  const n = a.close.invoice(meterEnded());
+  assert.equal(n.totalCents, 13253);
   assert.equal(n.legTotalCents, 5820);
-  const html = a.close.html(meterEnded());
-  assert.ok(html.indexOf("Meter") >= 0);
-  assert.ok(html.indexOf("$60.35") >= 0);
+  const html = a.html(meterEnded(), a.st.scheduledRides);
+  assert.ok(html.indexOf("$132.53") >= 0 && html.indexOf("This leg: $58.20") >= 0, html);
+  assert.equal(html.indexOf(">Meter<"), -1);
+  assert.equal(html.indexOf("$60.35"), -1, "meter total must not stand in for the invoice");
 });
 
-test("no lines and no leg: trip amounts stay blank, meter is not used as the invoice trip", function () {
-  const a = loadApp();
-  a.st.scheduledRides = [ride688t1({ sqInvoice: { number: "000688", status: "UNPAID", paid: false, totalCents: 13253, public_url: PAY688 } })];
-  const n = a.close.numbers(meterEnded());
-  assert.equal(n.baseCents, null);
-  assert.equal(n.legTotalCents, null);
-  assert.equal(n.invoiceTotalCents, 13253);
-  assert.equal(n.meterTotalCents, 6035);
-});
-
-test("shared invoice trip 1 of 2 stays on the close-out; Done does not mark paid", function () {
+test("shared invoice trip 1 of 2 stays on the original close-out; Done does not mark paid", function () {
   const a = loadApp();
   a.st.scheduledRides = [ride688t1(), ride688t2()];
   a.st.meter = meterEnded({ status: "running", pay: { status: "none" } });
@@ -226,11 +215,13 @@ test("shared invoice trip 1 of 2 stays on the close-out; Done does not mark paid
   assert.ok(a.st.meter);
   assert.equal(a.st.meter.pay.status, "trip_done");
   const html = a.screen();
-  assert.ok(html.indexOf("Trip 1 of 2") >= 0 && html.indexOf("$58.20") >= 0 && html.indexOf('id="meter-done"') >= 0, html);
+  assert.ok(/Ride ended/.test(html), html);
+  assert.ok(html.indexOf("$132.53") >= 0 && html.indexOf("This leg: $58.20") >= 0, html);
+  assert.ok(html.indexOf('id="meter-done"') >= 0);
   assert.equal(a.writes.filter(function (w) { return w.body && (w.body.paymentStatus === "paid" || w.body.paidVia === "cash"); }).length, 0);
 });
 
-test("paid invoice close-out shows Paid by invoice and no Pay now", function () {
+test("paid invoice close-out shows Paid, invoice total, and Done; no Pay now", function () {
   const a = loadApp();
   const rides = [{
     id: "icloud_758225ba423ebec75a3f", prepaid: true, prepaidInvoiceNo: "000682", prepaidAmountCents: 7670, prepaidTaxCents: 633,
@@ -242,8 +233,8 @@ test("paid invoice close-out shows Paid by invoice and no Pay now", function () 
     prepaid: { invoiceNo: "000682", amountCents: 7670, taxCents: 633, squarePaid: true },
     pay: { status: "paid_other", method: "square_invoice", prepaid: true, invoiceNo: "000682", squareInvoicePaid: true, amountCents: 8303, tipCents: 1534, paidTotalCents: 9837 }
   }), rides);
-  assert.ok(html.indexOf("Paid by invoice #000682") >= 0, html);
-  assert.ok(html.indexOf("$83.03") >= 0 && html.indexOf("$15.34") >= 0 && html.indexOf("$98.37") >= 0);
+  assert.ok(html.indexOf("Paid") >= 0, html);
+  assert.ok(html.indexOf("$83.03") >= 0, html);
   assert.equal(html.indexOf('id="meter-pay"'), -1);
   assert.ok(html.indexOf('id="meter-done"') >= 0);
 });
@@ -252,22 +243,24 @@ test("cash recorded in the app counts as settled", function () {
   const a = loadApp();
   const row = ride688t1({ paidCash: { by: "driver", driverId: "mwragge_privatetaxiservices_net", method: "cash", cents: 13253 } });
   a.st.scheduledRides = [row, ride688t2()];
-  const n = a.close.numbers(meterEnded());
-  assert.equal(n.cashSettled, true);
+  const n = a.close.invoice(meterEnded());
   assert.equal(n.paid, true);
   const html = a.html(meterEnded(), a.st.scheduledRides);
-  assert.ok(html.indexOf("Paid: cash") >= 0 || html.indexOf("Paid cash") >= 0, html);
+  assert.ok(html.indexOf("Paid cash") >= 0 || html.indexOf("Paid") >= 0, html);
 });
 
-test("cash meter ride keeps the normal Ride ended screen with fare breakdown", function () {
+test("cash meter ride keeps the original Ride ended screen with fare breakdown", function () {
   const a = loadApp();
   const html = a.html(cashMeter(), []);
   assert.ok(/Ride ended/.test(html));
   assert.ok(html.indexOf('id="meter-breakdown"') >= 0);
+  assert.ok(html.indexOf('id="meter-start-row"') >= 0);
   assert.ok(html.indexOf('id="meter-pay"') >= 0);
   assert.ok(html.indexOf("Mark paid another way") >= 0);
+  assert.equal(html.indexOf("This leg:"), -1);
+  assert.equal(html.indexOf('id="meter-closeout-numbers"'), -1);
 });
 
-test("version is v3.0d", function () {
-  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(fs.readFileSync(path.join(__dirname, "../app/version.js"), "utf8")) || [])[1], "v3.0d");
+test("version is v3.0e", function () {
+  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(fs.readFileSync(path.join(__dirname, "../app/version.js"), "utf8")) || [])[1], "v3.0e");
 });

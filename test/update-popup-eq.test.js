@@ -85,6 +85,11 @@ function makeDom(remoteVersion, initialState) {
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k),
     },
+    sessionStorage: {
+      getItem: (k) => (store.has("s:" + k) ? store.get("s:" + k) : null),
+      setItem: (k, v) => store.set("s:" + k, String(v)),
+      removeItem: (k) => store.delete("s:" + k),
+    },
     pcsIdleForReload: () => !driverState.onRide,
     pcsUpdateState: () => driverState,
     fetch: () => Promise.resolve({ ok: true, text: () => Promise.resolve('var APP_VERSION = "' + remoteVersion + '";') }),
@@ -98,6 +103,7 @@ function makeDom(remoteVersion, initialState) {
     document: doc,
     location: win.location,
     localStorage: win.localStorage,
+    sessionStorage: win.sessionStorage,
     fetch: win.fetch,
     setInterval: win.setInterval,
     setTimeout: win.setTimeout,
@@ -111,25 +117,40 @@ function makeDom(remoteVersion, initialState) {
 }
 
 test("v2.0m-et: popup starts with Yes/No only (dropdown hidden until No is tapped) and NEVER auto-reloads", async () => {
-  const { byId, replaced } = makeDom("v2.0m-er");
+  const { byId, replaced } = makeDom("v3.0f");
   await new Promise((r) => setImmediate(r));
   assert.equal(replaced.length, 0, "must not auto-reload");
   assert.ok(byId.get("pcs-update-popup"));
   assert.ok(byId.get("pcs-update-yes"));
   assert.ok(byId.get("pcs-update-no"));
+  assert.ok(byId.get("pcs-update-cancel"));
   assert.equal(byId.get("pcs-update-later-wrap").style.display, "none", "dropdown must stay hidden until No is clicked");
 });
 
+test("v3.0e: Cancel dismisses the update pop-up with no reload and does not pop back this session", async () => {
+  const { win, byId, replaced } = makeDom("v3.0f");
+  await new Promise((r) => setImmediate(r));
+  assert.ok(byId.get("pcs-update-popup"));
+  byId.get("pcs-update-cancel").click();
+  assert.equal(replaced.length, 0, "Cancel must not reload");
+  assert.equal(byId.get("pcs-update-popup"), undefined);
+  assert.equal(byId.get("pcs-update-banner"), undefined);
+  win.pcsUpdateCheck();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(byId.get("pcs-update-popup"), undefined, "must not pop back during this session");
+  assert.equal(replaced.length, 0);
+});
+
 test("v2.0m-et: tapping Yes updates immediately without showing dropdown", async () => {
-  const { byId, replaced } = makeDom("v2.0m-er");
+  const { byId, replaced } = makeDom("v3.0f");
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-yes").click();
   assert.equal(replaced.length, 1);
-  assert.match(replaced[0], /[?&]pcsv=v2\.0m-er$/);
+  assert.match(replaced[0], /[?&]pcsv=v3\.0f$/);
 });
 
 test("v2.0m-et: tapping No reveals dropdown; 'When I end this ride' waits until ride ends, then reloads", async () => {
-  const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: true });
+  const { win, byId, replaced, driverState } = makeDom("v3.0f", { onRide: true });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
   assert.equal(replaced.length, 0);
@@ -147,7 +168,7 @@ test("v2.0m-et: tapping No reveals dropdown; 'When I end this ride' waits until 
 });
 
 test("v2.0m-et: tapping No -> 'When I go on break or clock out' waits until break/offline, then reloads", async () => {
-  const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: false, onBreak: false, offline: false });
+  const { win, byId, replaced, driverState } = makeDom("v3.0f", { onRide: false, onBreak: false, offline: false });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
   byId.get("pcs-update-when").value = "break_or_logout";
@@ -159,7 +180,7 @@ test("v2.0m-et: tapping No -> 'When I go on break or clock out' waits until brea
 });
 
 test("v2.0m-et: tapping No -> 'Schedule the update' waits for scheduled time and never interrupts an active ride", async () => {
-  const { win, byId, replaced, driverState } = makeDom("v2.0m-er", { onRide: true });
+  const { win, byId, replaced, driverState } = makeDom("v3.0f", { onRide: true });
   await new Promise((r) => setImmediate(r));
   byId.get("pcs-update-no").click();
   const sel = byId.get("pcs-update-when");

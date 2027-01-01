@@ -53,10 +53,10 @@ test("post-trip keeps #dl-dvir-odo blank", function () {
   assert.ok(html.indexOf("Last logged mileage: 257182") >= 0);
 });
 
-test("driver index.html cache-busts version.js, driverlog.js, and app.js at v=3.0d", function () {
+test("driver index.html cache-busts version.js, driverlog.js, and app.js at v=3.0e", function () {
   const h = R("app/driver/index.html");
-  assert.ok(h.includes("driverlog.js?v=3.0d"));
-  assert.ok(h.includes("version.js?v=3.0d"));
-  assert.ok(h.includes("app.js?v=3.0d"));
-  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1], "v3.0d");
+  assert.ok(h.includes("driverlog.js?v=3.0e"));
+  assert.ok(h.includes("version.js?v=3.0e"));
+  assert.ok(h.includes("app.js?v=3.0e"));
+  assert.equal((/^\s*var APP_VERSION = "([^"]+)"/m.exec(R("app/version.js")) || [])[1], "v3.0e");
 });
