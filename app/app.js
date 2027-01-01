@@ -4817,9 +4817,11 @@
     m.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px";
     m.innerHTML = '<div id="q-off-box" style="background:#fff;color:#111;border-radius:12px;padding:18px;max-width:340px;width:100%;text-align:center;font-size:17px"><p style="margin:0 0 14px;font-weight:700">Are you finished for today?</p>' +
       '<div style="display:flex;gap:10px">' + (OFFLINE_SHOW_PAUSE ? '<button type="button" id="q-off-no" class="btn pcs-light-btn" style="flex:1;margin:0">I\u2019m taking a pause</button>' : "") +
-      '<button type="button" id="q-off-yes" class="btn" style="flex:1;margin:0">' + (OFFLINE_LOGOUT_ASKS_POST ? "Log out" : "Yes, done for today") + "</button></div></div>";
+      '<button type="button" id="q-off-yes" class="btn" style="flex:1;margin:0">' + (OFFLINE_LOGOUT_ASKS_POST ? "Log out" : "Yes, done for today") + "</button></div>" +
+      '<button type="button" id="q-off-cancel" class="btn pcs-light-btn" style="width:100%;margin:10px 0 0">Cancel</button></div>';
     document.body.appendChild(m);
     m.addEventListener("click", function (e) { var b = e.target.closest && e.target.closest("button"); if (!b) return;
+      if (b.id === "q-off-cancel") { m.remove(); return; } /* v3.0e: close only; status, shift, and clocks stay as they are */
       m.remove();
       if (b.id === "q-off-no") { if (qOffline()) return; var undoOff = qStatusPaint("q-set-offline"); qAfterPaint(function () { try { goOfflineNow(); } finally { undoOff(); } }); return; } /* v2.0m-dc: Offline shows on the next frame, then the same code runs */ /* v75q (Matthew 10/14): pause = Offline (unavailable, shift stays open, clocks pause per the logged-out rule); Available brings him back */
       if (OFFLINE_LOGOUT_ASKS_POST) { offlinePostAsk(); return; }
