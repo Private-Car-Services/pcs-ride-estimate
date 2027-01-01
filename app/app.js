@@ -11521,6 +11521,7 @@
       var keep = { invoiceNo: String(row.invoiceNo || (link && link.invoiceNo) || ""), amountCents: row.amountCents, taxCents: row.taxCents };
       if (link && link.pay) keep.square = { invoiceNumber: link.invoiceNo, status: link.pay === "paid" ? "PAID" : "UNPAID", public_url: link.pay === "unpaid" ? link.url : "", payments: link.pay === "paid" ? [{ status: "COMPLETED", refundedCents: 0, receipt_url: link.url }] : [] };
       try { var mny = sqMoneyOf(Object.assign({}, row, src)); if (mny && (mny.tipCents != null || mny.paidTotalCents != null || mny.subtotalCents != null)) keep.money = mny; } catch (eM) {} /* v2.0m-dy: Square's own amounts when the Worker sends them (never guessed) */
+      try { var li = src.lineItems || src.line_items || row.lineItems || row.line_items; if (li) keep.lineItems = li; } catch (eL) {} /* v3.0d: Square order line items when the Worker sends them */
       keep.fetchedAt = Date.now();
       verInv[id] = keep;
     });
@@ -17788,7 +17789,7 @@
       var recR = meterFareRec(M); if (recR) return { commissionCents: recCommissionCents(recR, p) }; /* r6 */
       return { commissionCents: M.prepaid ? prepaidWeekNumbers(M.prepaid, M.fare, p).commissionCents : meterCommissionCents(M.fare, p) }; }); }
     if (meterKindOf(M) === "comparison") { meterGeocodeEnds(M); cmpFinish(M, now); meterSave(); meterStopTimers(); cmpOpenEnd(M); meterClear(); render(); return; } /* v2.0m-g: end screen */ /* v2.0m-e: no price check, no pay step, no end screen */
-    var tripGo = invTripContinues(M); /* v2.0m-du: trip 1..n-1 of a multi-trip ticket: no close-out, on to the next trip */
+    var tripGo = invTripContinues(M); /* v2.0m-du: trip 1..n-1 of a multi-trip ticket; v3.0d still shows the close-out, payment after the last trip */
     if (tripGo) { invTripDone(M, tripGo, now); return; }
     meterSave();
     meterGeocodeEnds(M);
@@ -17797,6 +17798,229 @@
     if (!M.prepaid && M.schedId) endPaidRecheck(M); /* v2.0m-dy: ask Square (Worker) fresh; Pay now waits for the answer */
     if (!M.prepaid && meterKindOf(M) !== "comparison") meterSchedulePoll(METER_POLL_MS); /* v2.0m-e: no pay poll on a Comparison ride */ /* the rider may pay from their meter page (saved card): flip to Paid by itself */
   }
+  /* v3.0d (Matthew 12/31 / Harry review): after End ride EVERY ride stays on the close-out until Done.
+     Invoiced trip amounts come from sqInvoice.lines + sqInvoice.leg.lineIdx (Square order lines, in order).
+     Older cards with only legacy leg {n, of, subtotalCents, taxCents} use that. If neither, trip amounts stay blank.
+     Meter numbers may show separately labeled Meter. Never invent a fare, never mark paid on tap.
+     Cash recorded in the app counts as settled. */
+  function closeoutCents(v) { return v != null && v !== "" && isFinite(+v) ? Math.round(+v) : null; }
+  function closeoutMoney(c) { return c == null ? "\u2014" : money(c); }
+  function closeoutRow(label, cents, id) {
+    return '<div class="money-row"' + (id ? ' id="' + esc(id) + '"' : "") + '><span>' + esc(label) + "</span><span>" + esc(closeoutMoney(cents)) + "</span></div>";
+  }
+  function sqLinesOf(q) {
+    if (!q || typeof q !== "object") return [];
+    var raw = q.lines || q.lineItems || q.line_items || null;
+    if (!raw) return [];
+    var list = Array.isArray(raw) ? raw : Object.keys(raw).map(function (k) { return raw[k]; });
+    return list.filter(function (x) { return x && typeof x === "object"; });
+  }
+  function sqLineItemsOf(q) { return sqLinesOf(q); }
+  function closeoutLineKind(line) {
+    var name = String((line && line.name) || "");
+    if (/per mile|\/\s*mi\b/i.test(name)) return "mile";
+    if (/additional per passenger|extra passenger|additional passenger|additional rider|extra rider/i.test(name)) return "extra";
+    if (/one way|base fare|\bbase\b|service/i.test(name)) return "base";
+    return "other";
+  }
+  function closeoutLineGross(line) {
+    if (!line) return null;
+    if (line.grossCents != null) return closeoutCents(line.grossCents);
+    var qty = line.qty != null && isFinite(+line.qty) ? +line.qty : null, unit = closeoutCents(line.unitCents);
+    if (qty != null && unit != null) return Math.round(qty * unit);
+    return closeoutCents(line.amountCents);
+  }
+  function closeoutSiblingSq(r) {
+    if (!r) return null;
+    var want = invoiceNoOf(r), list = state.scheduledRides || [], i;
+    if (!want) return null;
+    for (i = 0; i < list.length; i += 1) {
+      var x = list[i], s = x && x.sqInvoice && typeof x.sqInvoice === "object" ? x.sqInvoice : null;
+      if (s && invoiceNoOf(x) === want && sqLinesOf(s).length) return s;
+    }
+    return r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+  }
+  function closeoutInvoiceOf(M) {
+    var r = null; try { r = M && M.schedId ? schedFind(M.schedId) : null; } catch (e) { r = null; }
+    var q = r && r.sqInvoice && typeof r.sqInvoice === "object" ? r.sqInvoice : null;
+    if ((!q || !sqLinesOf(q).length) && r) {
+      var sib = closeoutSiblingSq(r);
+      if (sib && sqLinesOf(sib).length) q = Object.assign({}, q || {}, { lines: sib.lines || sib.lineItems, extrasCents: q && q.extrasCents != null ? q.extrasCents : sib.extrasCents, totalCents: q && q.totalCents != null ? q.totalCents : sib.totalCents, number: (q && q.number) || sib.number, status: (q && q.status) || sib.status, paid: q && q.paid != null ? q.paid : sib.paid, public_url: (q && q.public_url) || sib.public_url });
+    }
+    return { ride: r, sq: q };
+  }
+  function closeoutTripOf(M, r) {
+    var of = invoiceTripOf(state.scheduledRides || [], r);
+    var leg = r && r.sqInvoice && r.sqInvoice.leg && typeof r.sqInvoice.leg === "object" ? r.sqInvoice.leg : null;
+    if (leg && leg.n && leg.of) return { n: Math.round(+leg.n), of: Math.round(+leg.of) };
+    if (M && M.pay && M.pay.tripN) return { n: M.pay.tripN, of: M.pay.tripOf || of.of };
+    if (r && r.tripN) return { n: r.tripN, of: r.tripOf || of.of };
+    return of;
+  }
+  function closeoutRideTime(r, M) {
+    var raw = (r && (r.start || r.pickupTime)) || "";
+    var t = Date.parse(raw);
+    if (!isFinite(t) && M && M.startedAt) t = Number(M.startedAt);
+    if (!isFinite(t)) return "";
+    try {
+      return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).format(new Date(t)).replace(/\s+/g, " ").toLowerCase();
+    } catch (e) { return ""; }
+  }
+  function closeoutAddrHit(hay, addr) {
+    hay = String(hay || "").toLowerCase(); addr = String(addr || "").toLowerCase().replace(/,.*$/, "").trim();
+    if (!hay || !addr || addr.length < 6) return false;
+    if (hay.indexOf(addr) >= 0) return true;
+    var street = addr.replace(/^\d+\s+/, "");
+    return street.length >= 6 && hay.indexOf(street) >= 0;
+  }
+  function closeoutInferLineIdx(lines, r, M, trip) {
+    var time = closeoutRideTime(r, M), pick = (r && r.pickup) || "", drop = (r && r.dropoff) || "";
+    var groups = [], i, cur = null;
+    for (i = 0; i < lines.length; i += 1) {
+      var kind = closeoutLineKind(lines[i]);
+      if (kind === "extra") continue;
+      if (kind === "base" || !cur) { cur = { idx: [i], score: 0 }; groups.push(cur); }
+      else cur.idx.push(i);
+      var txt = String(lines[i].name || "") + " " + String(lines[i].note || "");
+      if (time && txt.toLowerCase().indexOf(time.replace(/^0/, "")) >= 0) cur.score += 4;
+      if (closeoutAddrHit(txt, pick) || closeoutAddrHit(txt, drop)) cur.score += 3;
+    }
+    if (trip && trip.n >= 1 && groups[trip.n - 1]) return groups[trip.n - 1].idx;
+    groups.sort(function (a, b) { return b.score - a.score; });
+    return groups.length && groups[0].score >= 3 ? groups[0].idx : null;
+  }
+  function closeoutCashSettled(M, r) {
+    if (M && M.pay && M.pay.method === "cash" && (M.status === "paid" || M.pay.status === "paid_other")) return true;
+    var pc = r && r.paidCash;
+    if (pc && typeof pc === "object" && pc.by === "driver" && pc.driverId && r.assignedDriverId && pc.driverId === r.assignedDriverId) return true;
+    var ov = r && r.paidCashOverride;
+    return !!(ov && typeof ov === "object" && String(ov.reason || "").trim());
+  }
+  function closeoutExtraLabel(line) {
+    var qty = line && line.qty != null && String(line.qty).trim() !== "" ? String(line.qty).trim() : "";
+    var unit = closeoutCents(line && line.unitCents);
+    var name = /passenger/i.test(String((line && line.name) || "")) ? "Extra passenger" : String((line && line.name) || "Extra").trim();
+    if (qty && unit != null) return name + " " + qty + " \u00d7 " + money(unit);
+    return name;
+  }
+  function closeoutNumbers(M) {
+    var blank = { source: "", baseCents: null, miles: null, rateCents: null, mileCents: null, waitCents: null, taxCents: null, legSubCents: null, legTotalCents: null,
+      extras: [], invoiceNo: "", invoiceTotalCents: null, invoiceSubCents: null, invoiceTaxCents: null, tipCents: null, grandCents: null, paid: false, cashSettled: false,
+      tripN: 0, tripOf: 0, payUrl: "", receiptUrl: "", meterTotalCents: null };
+    if (!M) return blank;
+    var inv = closeoutInvoiceOf(M), r = inv.ride, q = inv.sq, trip = closeoutTripOf(M, r);
+    var no = ""; try { no = rideInvoiceDisplayNo((r && (r.prepaidInvoiceNo || r.invoiceNo || r.sqInvoiceNumber)) || (q && (q.number || q.invoiceNumber)) || (M.prepaid && M.prepaid.invoiceNo) || ""); } catch (e) { no = ""; }
+    var cashSettled = closeoutCashSettled(M, r);
+    var paid = cashSettled;
+    try { paid = paid || !!(endSquarePaid(M) || (M.prepaid && M.prepaid.squarePaid) || (q && (q.paid === true || String(q.status || "").toUpperCase() === "PAID") && invNorm(q.number || q.invoiceNumber || "") === invNorm(no))); } catch (e2) {}
+    var lines = sqLinesOf(q), extras = [], i, used = {};
+    var legMeta = (r && r.sqInvoice && r.sqInvoice.leg) || (q && q.leg) || null;
+    var lineIdx = legMeta && Array.isArray(legMeta.lineIdx) ? legMeta.lineIdx.map(function (x) { return Math.round(+x); }).filter(function (x) { return x >= 0; }) : null;
+    if ((!lineIdx || !lineIdx.length) && lines.length) lineIdx = closeoutInferLineIdx(lines, r, M, trip);
+    var leg = { source: "", baseCents: null, miles: null, rateCents: null, mileCents: null, waitCents: null, taxCents: null, legSubCents: null, legTotalCents: null };
+    if (lines.length && lineIdx && lineIdx.length) {
+      var taxSum = 0, taxAny = false, totSum = 0, totAny = false, subSum = 0, subAny = false;
+      for (i = 0; i < lineIdx.length; i += 1) {
+        var li = lineIdx[i], line = lines[li];
+        if (!line) continue;
+        used[li] = 1;
+        var kind = closeoutLineKind(line), gross = closeoutLineGross(line), taxL = line.taxCents != null ? closeoutCents(line.taxCents) : null, totL = line.totalCents != null ? closeoutCents(line.totalCents) : null;
+        if (kind === "base" && leg.baseCents == null) leg.baseCents = gross != null ? gross : closeoutCents(line.unitCents);
+        if (kind === "mile") {
+          if (line.qty != null && isFinite(+line.qty)) leg.miles = +line.qty;
+          if (line.unitCents != null) leg.rateCents = closeoutCents(line.unitCents);
+          leg.mileCents = gross;
+        }
+        if (taxL != null) { taxSum += taxL; taxAny = true; }
+        if (totL != null) { totSum += totL; totAny = true; }
+        if (gross != null) { subSum += gross; subAny = true; }
+      }
+      leg.source = "square_lines";
+      leg.taxCents = taxAny ? taxSum : (legMeta && legMeta.taxCents != null ? closeoutCents(legMeta.taxCents) : null);
+      leg.legSubCents = legMeta && legMeta.subtotalCents != null ? closeoutCents(legMeta.subtotalCents) : (subAny ? subSum : null);
+      leg.legTotalCents = legMeta && legMeta.totalCents != null ? closeoutCents(legMeta.totalCents) : (totAny ? totSum : (leg.legSubCents != null && leg.taxCents != null ? leg.legSubCents + leg.taxCents : null));
+    } else if (legMeta && (legMeta.subtotalCents != null || legMeta.taxCents != null || legMeta.totalCents != null)) {
+      leg.source = "legacy_leg";
+      leg.legSubCents = closeoutCents(legMeta.subtotalCents);
+      leg.taxCents = closeoutCents(legMeta.taxCents);
+      leg.legTotalCents = legMeta.totalCents != null ? closeoutCents(legMeta.totalCents) : (leg.legSubCents != null && leg.taxCents != null ? leg.legSubCents + leg.taxCents : null);
+    }
+    var tied = {};
+    (state.scheduledRides || []).forEach(function (row) {
+      var lg = row && row.sqInvoice && row.sqInvoice.leg;
+      if (!lg || invoiceNoOf(row) !== invoiceNoOf(r) || !Array.isArray(lg.lineIdx)) return;
+      lg.lineIdx.forEach(function (ix) { tied[Math.round(+ix)] = 1; });
+    });
+    if (lineIdx) lineIdx.forEach(function (ix) { tied[ix] = 1; });
+    for (i = 0; i < lines.length; i += 1) {
+      if (tied[i] || closeoutLineKind(lines[i]) === "base" || closeoutLineKind(lines[i]) === "mile") continue;
+      if (closeoutLineKind(lines[i]) !== "extra" && closeoutLineKind(lines[i]) !== "other") continue;
+      if (closeoutLineKind(lines[i]) === "other" && tied[i]) continue;
+      if (closeoutLineKind(lines[i]) !== "extra" && Object.keys(tied).length) continue;
+      extras.push({ label: closeoutExtraLabel(lines[i]), qty: lines[i].qty, unitCents: closeoutCents(lines[i].unitCents), amountCents: closeoutLineGross(lines[i]), taxCents: lines[i].taxCents != null ? closeoutCents(lines[i].taxCents) : null, totalCents: lines[i].totalCents != null ? closeoutCents(lines[i].totalCents) : null });
+    }
+    if (!extras.length && q && q.extrasCents != null && closeoutCents(q.extrasCents) > 0) extras.push({ label: "Extras", amountCents: null, taxCents: null, totalCents: closeoutCents(q.extrasCents) });
+    var meterTotal = null;
+    try { var mf = M.fare || meterFare(M); if (mf && mf.total != null) meterTotal = closeoutCents(mf.total); } catch (eM) { meterTotal = M.fare && M.fare.total != null ? closeoutCents(M.fare.total) : null; }
+    var invTot = q ? closeoutCents(q.totalCents) : null;
+    var invSub = q ? closeoutCents(q.subtotalCents) : null;
+    var invTax = q ? closeoutCents(q.taxCents) : null;
+    if (invTot == null && invSub != null && invTax != null) invTot = invSub + invTax;
+    if (invSub == null && M.prepaid && M.prepaid.amountCents != null) invSub = closeoutCents(M.prepaid.amountCents);
+    if (invTax == null && M.prepaid && M.prepaid.taxCents != null) invTax = closeoutCents(M.prepaid.taxCents);
+    if (invTot == null && invSub != null && invTax != null) invTot = invSub + invTax;
+    if (invTot == null && !no) invTot = meterTotal;
+    var tip = null;
+    if (paid && q && q.tipCents != null) tip = closeoutCents(q.tipCents);
+    if (paid && tip == null && M.pay && M.pay.tipCents != null) tip = closeoutCents(M.pay.tipCents);
+    var totPlus = invTot != null ? invTot : (invSub != null && invTax != null ? invSub + invTax : (no ? null : meterTotal));
+    var grand = totPlus != null && tip != null ? totPlus + tip : (paid && q && q.paidTotalCents != null ? closeoutCents(q.paidTotalCents) : null);
+    if (paid && q && q.paidTotalCents != null && tip != null && totPlus != null && closeoutCents(q.paidTotalCents) !== totPlus + tip) { tip = null; grand = null; }
+    var payUrl = ""; try { payUrl = rideSquareHttps(rideCustomerPayUrl(r || {})); } catch (e4) { payUrl = ""; }
+    var receipt = ""; try { receipt = rideSquareHttps((q && (q.receipt_url || q.receiptUrl)) || (r && r.receiptUrl) || ""); } catch (e5) { receipt = ""; }
+    return { source: leg.source, baseCents: leg.baseCents, miles: leg.miles, rateCents: leg.rateCents, mileCents: leg.mileCents, waitCents: leg.waitCents,
+      taxCents: leg.taxCents, legSubCents: leg.legSubCents, legTotalCents: leg.legTotalCents, extras: extras, invoiceNo: no, invoiceTotalCents: invTot,
+      invoiceSubCents: invSub, invoiceTaxCents: invTax, tipCents: tip, grandCents: grand, paid: paid, cashSettled: cashSettled, tripN: trip.n || 0, tripOf: trip.of || 0,
+      payUrl: payUrl, receiptUrl: receipt, totalPlusTaxCents: totPlus, meterTotalCents: no ? meterTotal : null };
+  }
+  function closeoutNumbersHtml(M) {
+    var n = closeoutNumbers(M), trip = tripLabel(n.tripN, n.tripOf);
+    var html = '<div class="card" id="meter-closeout-numbers">';
+    if (n.invoiceNo) html += '<p class="meter-sub" id="meter-closeout-inv">Invoice #' + esc(n.invoiceNo) + (trip ? " \u00b7 " + esc(trip) : "") + " \u00b7 " + (n.paid ? (n.cashSettled ? "Paid cash" : "Paid") : "Unpaid") + "</p>";
+    else if (trip) html += '<p class="meter-sub" id="meter-closeout-trip">' + esc(trip) + "</p>";
+    html += '<p class="fine" id="meter-closeout-src">' + (n.source === "square_lines" ? "This trip \u00b7 Square invoice lines" : n.source === "legacy_leg" ? "This trip \u00b7 invoice leg" : "This trip") + "</p>";
+    html += closeoutRow("Base fare", n.baseCents, "meter-closeout-base");
+    var mileLab = n.miles != null && n.rateCents != null ? ("Miles " + n.miles + " \u00d7 " + money(n.rateCents)) : "Miles \u00d7 rate";
+    html += closeoutRow(mileLab, n.mileCents, "meter-closeout-miles");
+    html += closeoutRow("Tax", n.taxCents, "meter-closeout-tax");
+    html += closeoutRow("This trip total", n.legTotalCents, "meter-closeout-leg");
+    (n.extras || []).forEach(function (x, i) {
+      html += closeoutRow(x.label + (x.totalCents != null ? " (with tax)" : ""), x.totalCents != null ? x.totalCents : x.amountCents, "meter-closeout-extra-" + i);
+    });
+    if (n.invoiceNo) html += closeoutRow("Invoice total", n.invoiceTotalCents, "meter-closeout-inv-total");
+    if (n.meterTotalCents != null) html += closeoutRow("Meter", n.meterTotalCents, "meter-closeout-meter");
+    html += '<span class="pcs-prepaid-totals" id="meter-closeout-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
+      [["Total plus tax", n.totalPlusTaxCents, "ptot-total"], ["Tip", n.tipCents, "ptot-tip"], ["Grand total", n.grandCents, "ptot-grand"]].map(function (x) {
+        return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + esc(closeoutMoney(x[1])) + "</span></span>";
+      }).join("") + "</span>";
+    html += "</div>";
+    return html;
+  }
+  function closeoutStatusHtml(M) {
+    var n = closeoutNumbers(M);
+    if (n.cashSettled) return '<p class="meter-paid" id="meter-closeout-status">Paid: cash, collected by you</p><p class="meter-sub">Nothing to collect from the rider.</p>';
+    if (n.paid && n.invoiceNo) return '<p class="meter-paid" id="meter-closeout-status">Paid by invoice #' + esc(n.invoiceNo) + "</p><p class=\"meter-sub\">Nothing to collect from the rider.</p>";
+    if (n.invoiceNo) return '<p class="meter-paid" id="meter-closeout-status" style="color:#f0d48a">Invoiced \u00b7 unpaid' + (n.invoiceTotalCents != null ? " \u00b7 " + money(n.invoiceTotalCents) : "") + "</p>";
+    if (M && M.pay && (M.pay.status === "paid_other" || M.pay.method === "cash")) return '<p class="meter-paid" id="meter-closeout-status">Paid: cash, collected by you</p>';
+    return "";
+  }
+  function meterInvoicePayNow(M) {
+    var n = closeoutNumbers(M);
+    if (!n.invoiceNo || n.paid || !n.payUrl) return false;
+    try { invQrOpen(n.payUrl, n.invoiceNo); } catch (e) { try { window.open(n.payUrl, "_blank", "noopener"); } catch (e2) {} }
+    return true;
+  }
+  if (typeof window !== "undefined") window.__pcsCloseout = { numbers: closeoutNumbers, html: closeoutNumbersHtml, items: sqLineItemsOf, status: closeoutStatusHtml };
   /* v2.0m-du (Matthew 12/12): a multi-trip ticket (several scheduled trips on one invoice number) is closed out ONCE, after the last trip.
      Pure (tested): rows = the scheduled board, r = this trip's card. Non-final = this trip is n < of in pickup-time order AND another trip on
      the same invoice is still not completed / cancelled. null = single trip, last trip, or no invoice number: close-out unchanged. */
@@ -17821,7 +18045,8 @@
     meterIndexPatch(M, "trip_done", { paymentStatus: "unpaid", ticketTrip: tt });
     meterGeocodeEnds(M);
     state.driverNotice = "Trip " + t.n + " of " + t.of + " done. Payment is taken after trip " + t.of + ".";
-    meterClear();
+    state.meterOpen = true; /* v3.0d: stay on the close-out; Done goes home. Invoice still settled once after the last trip. */
+    render();
   }
   if (typeof window !== "undefined") window.__pcsInvTrip = { left: invTripLeft };
   /* v2.0m-dy (Matthew 12/13, Don Mordas #000673, Square Tap to Pay $124.67): the ride card showed Paid (Worker /driver/invoice, live from
@@ -18904,7 +19129,7 @@
         '<p class="tag">' + (meterShown(M) ? "Metered ride " : "Ride ") + esc(M.code) + "</p>" +
         '<p class="meter-paid" id="meter-paid-amount" style="color:#f0d48a">Invoiced · balance due ' + (P.balanceDueCents != null ? money(P.balanceDueCents) : "not on file") + "</p>" +
         '<p class="meter-sub" id="meter-paid-detail">Not paid yet · nothing collected · no tip</p>' +
-        meterBreakdownHtml(M) +
+        meterBreakdownHtml(M) + closeoutNumbersHtml(M) +
         rideNoteBoxHtml("meter-note-paid", state.meterNoteDraft != null ? state.meterNoteDraft : M.rideNote) +
         '<button class="btn" type="button" id="meter-note-save">Save note</button><p class="fine" id="meter-note-msg" role="status">' + esc(state.meterNoteMsg || "") + "</p>" +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
@@ -18913,17 +19138,19 @@
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
         rideBillLabelHtml("prepaid", "meter-bill-label", sqPpM && sqPpM.invoiceNo) + prepaidBadgeHtml(sqPpM, "meter-paid-prepaid", true) +
+        closeoutStatusHtml(M) + closeoutNumbersHtml(M) +
         '<p class="meter-paid" id="meter-paid-amount">' + (P.status === "invoice_pending" ? "Invoice sent, waiting on Square" : "Paid: Square verified") + "</p>" +
-        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' + /* v2.0l r3: no $ on a prepaid ride */
+        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' +
         '<p class="fine">Miles and time were kept for the record. A tip from the rider is welcome and stays yours.</p>' +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
         "</section>"); }
-      if (P.prepaid) return ( /* v75v */
+      if (P.prepaid) return ( /* v75v: prepaid still records $0 charge; v3.0d keeps this close-out on screen until Done */
         '<section id="meter-paid">' + meterTestTag(M) +
         '<p class="tag">Ride ' + esc(M.code) + "</p>" +
         rideBillLabelHtml("prepaid", "meter-bill-label", M.prepaid && M.prepaid.invoiceNo) + prepaidBadgeHtml(M.prepaid, "meter-paid-prepaid", true) +
+        closeoutStatusHtml(M) + closeoutNumbersHtml(M) +
         '<p class="meter-paid" id="meter-paid-amount">' + (P.status === "invoice_pending" ? "Invoice sent, waiting on Square" : "Paid: Square verified") + "</p>" +
-        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' + /* v2.0l r3: no $ on a prepaid ride */
+        '<p class="meter-sub" id="meter-paid-detail">Nothing to collect from the rider.</p>' +
         '<p class="fine">Miles and time were kept for the record. A tip from the rider is welcome and stays yours.</p>' +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
         "</section>");
@@ -18938,6 +19165,7 @@
           : (meterNumHidden(M) ? (P.tipCents ? "Tip " + money(P.tipCents) : "No tip") : "Fare " + money(P.fareCents || 0) + (P.tipCents ? " + tip " + money(P.tipCents) : " · no tip"))) + "</p>" + /* v2.0d: no meter fare on a non-Metered ride */
         (P.receiptUrl ? '<p class="fine"><a href="' + esc(P.receiptUrl) + '" target="_blank" rel="noopener" style="color:#f0d48a">Square receipt</a></p>' : "") +
         meterBreakdownHtml(M) +
+        (closeoutNumbers(M).invoiceNo || (M.pay && (M.pay.tipCents != null || M.pay.totalCents != null)) ? closeoutNumbersHtml(M) : "") +
         rideNoteBoxHtml("meter-note-paid", state.meterNoteDraft != null ? state.meterNoteDraft : M.rideNote) + /* v76d */
         '<button class="btn" type="button" id="meter-note-save">Save note</button><p class="fine" id="meter-note-msg" role="status">' + esc(state.meterNoteMsg || "") + "</p>" +
         '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
@@ -18945,6 +19173,17 @@
       );
     }
     if (meterKindOf(M) === "comparison") { setTimeout(function () { if (state.meter === M && M.status === "ended") { cmpFinish(M, Date.now()); meterSave(); meterStopTimers(); meterClear(); } }, 0); return ""; } /* v2.0m-e: an old ended Comparison ride saves and closes */
+    if (P.status === "trip_done") { /* v3.0d: trip 1..n-1 of a shared invoice still shows the close-out; Done closes without collecting */
+      var nTrip = closeoutNumbers(M);
+      return (
+        '<section id="meter-ended" class="meter-closeout">' + meterTestTag(M) +
+        "<h2>Ride ended</h2>" +
+        closeoutStatusHtml(M) + closeoutNumbersHtml(M) +
+        '<p class="lede" id="meter-closeout-trip-note">Trip ' + esc(String(nTrip.tripN || P.tripN || "?")) + " of " + esc(String(nTrip.tripOf || P.tripOf || "?")) + " done. Payment is taken after trip " + esc(String(nTrip.tripOf || P.tripOf || "?")) + ". You can close this without collecting.</p>" +
+        (nTrip.payUrl && !nTrip.paid ? '<button class="btn meter-big" type="button" id="meter-pay">Pay now</button>' : "") +
+        '<button class="btn meter-big" type="button" id="meter-done">Done</button>' +
+        "</section>");
+    }
     /* v2.0m-cq: already paid (Square / cash on the board): no Pay now, no Mark paid, no "Rider didn't pay". Finish = the same Done as after a payment. */
     if (M.schedId && M.payChk !== "fin" && endSquarePaid(M) && !(P.status && P.status !== "unpaid") && !(M.link && (M.link.url || M.link.id))) { setTimeout(function () { if (state.meter === M) endPaidSettle(M); }, 0); return '<section id="meter-ended"><h2>Ride ended</h2><p class="meter-sub" role="status">Paid on Square. Closing out…</p></section>'; } /* v2.0m-dy */
     var paidInfo = meterEndedPaidInfo(M);
@@ -18954,6 +19193,7 @@
       '<p class="meter-paid" id="meter-ended-paid-label">' + esc(paidInfo.label) + "</p>" +
       (paidInfo.invoiceNo ? '<p class="meter-sub" id="meter-ended-paid-inv">Invoice #' + esc(paidInfo.invoiceNo) + "</p>" : "") +
       '<p class="meter-sub">Nothing to collect from the rider.</p>' +
+      closeoutStatusHtml(M) + closeoutNumbersHtml(M) +
       (paidInfo.url ? '<p class="fine"><a id="meter-ended-receipt" href="' + esc(paidInfo.url) + '" target="_blank" rel="noopener" style="color:#f0d48a">View receipt</a></p>' : "") +
       '<button class="btn meter-big" type="button" id="meter-done">Finish</button>' +
       "</section>");
@@ -18963,6 +19203,7 @@
     return (
       '<section id="meter-ended">' + meterTestTag(M) +
       "<h2>Ride ended</h2>" +
+      (closeoutNumbers(M).invoiceNo ? closeoutStatusHtml(M) + closeoutNumbersHtml(M) + (closeoutNumbers(M).paid ? "" : '<button class="btn meter-big" type="button" id="meter-pay"' + (state.meterBusy ? " disabled" : "") + ">Pay now</button>") : "") +
       meterRiderQrHtml(M) +
       meterTripHtml(M) + /* v72t: still editable until payment */
       meterDiscountHtml(M) + /* v73 */
@@ -18991,6 +19232,7 @@
             : "") +
           "</div>"
         : M.payChk === "busy" ? '<p class="lede" id="meter-pay-check" role="status">Checking Square for a payment…</p>' /* v2.0m-dy: no Pay now until Square answers */
+        : closeoutNumbers(M).invoiceNo && !closeoutNumbers(M).paid ? "" /* v3.0d: invoice Pay now is already above, using the Square pay link */
         : '<button class="btn ' + (M.riderCard ? "secondary" : "meter-big") + '" type="button" id="meter-pay"' + (state.meterBusy ? " disabled" : "") + ">" + (M.riderCard ? "Use the pay QR instead" : "Pay now") + "</button>") +
       (M.viewToken ? '<button class="btn ghost" type="button" id="meter-show-rider">Show rider meter</button>' : "") +
       (state.meterOtherOpen ? meterOtherHtml(M)
@@ -20180,7 +20422,7 @@
     on("meter-end", function () { state.meterConfirmEnd = true; render(); });
     on("meter-end-no", function () { state.meterConfirmEnd = false; render(); });
     on("meter-end-yes", meterEnd);
-    on("meter-pay", meterPayNow);
+    on("meter-pay", function () { if (!meterInvoicePayNow(state.meter)) meterPayNow(); }); /* v3.0d: invoiced unpaid uses the Square invoice pay link; never marks paid on tap */
     on("meter-show-link", function () { state.meterShowLink = !state.meterShowLink; render(); });
     on("meter-copy", function () {
       var M = state.meter, url = M && M.link ? M.link.url : "";
