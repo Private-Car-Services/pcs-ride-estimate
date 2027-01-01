@@ -1064,6 +1064,85 @@
   function hrPaint() { var el = typeof document !== "undefined" && document.getElementById("gl-hr"); if (!el || !D) return; var day = dayView(today()); el.innerHTML = day < today() ? hrPastHtml(day) : hrHtml(day); }
   if (typeof setInterval === "function") setInterval(hrPaint, 60000);
   if (typeof window !== "undefined") window.__pcsGoalHourly = { hrCalc: hrCalc, hrText: hrText, hrShiftStart: hrShiftStart, hrPrevDay: hrPrevDay, hrSpans: hrSpans, hrDayStartMs: hrDayStartMs, hrRecord: hrRecord, hrNeedSave: hrNeedSave, hrRateOf: hrRateOf, hrFixPast: hrFixPast, pastDaysHtml: function (t) { return pastDaysHtml(t); }, pastDayKeys: function (t) { return pastDayKeys(t); }, dayPick: function (d, t) { return pickDay(d, t); }, hrPaint: function () { hrPaint(); }, splitMonthGroups: splitMonthGroups, monthFolderLabel: monthFolderLabel, monthFolderTitle: monthFolderTitle, monthKeyOf: monthKeyOf, monthButtonName: monthButtonName, earnFolderTotal: earnFolderTotal, pastDaysTable: function (days) { return pastDaysTable(days, (D && D.dayHrs) || {}); } };
+  /* v3.0e (Matthew 1/1/2027): after the year rolled over, 2026 year totals left the Month & year card.
+     Read-only recap of stored 2026 ledger numbers. Never writes, never guesses: blank when that slice has no stored data. */
+  function yearLastDay(y, m) { var next = m === 12 ? (Number(y) + 1) + "-01-01" : y + "-" + (m + 1 < 10 ? "0" : "") + (m + 1) + "-01"; return addDays(next, -1); }
+  function yearEntryHit(y, pred) {
+    var hit = false, yy = String(y);
+    Object.keys((D && D.entries) || {}).forEach(function (k) { var e = D.entries[k], d = String(e && e.date || ""); if (d.slice(0, 4) === yy && (!pred || pred(e))) hit = true; });
+    return hit;
+  }
+  function yearAdjHit(y, line, tip) {
+    var yy = String(y), A = (D && D.adj) || {}, YS = D && D.yearStart;
+    if (line == null) {
+      var any = false;
+      Object.keys(A).forEach(function (k) { var s = A[k]; if (s && ((s.y != null && String(s.yThru || "").slice(0, 4) === yy) || (s.m != null && String(s.mMonth || "").slice(0, 4) === yy))) any = true; });
+      return any || !!(YS && String(YS.thru || "").slice(0, 4) === yy);
+    }
+    var s = A[line + (tip ? ":tip" : "")];
+    if (s && s.y != null && String(s.yThru || "").slice(0, 4) === yy) return true;
+    if (s && s.m != null && String(s.mMonth || "").slice(0, 4) === yy) return true;
+    if (YS && String(YS.thru || "").slice(0, 4) === yy) {
+      var sp = YS.split || {}, key = line + (tip ? ":tip" : "");
+      if (sp[key] != null) return true;
+      if (!tip && line === "oth" && !Object.keys(sp).length) return true;
+    }
+    return false;
+  }
+  function yearGoalStored(y) {
+    var s = (D && D.settings) || {}, yy = String(y);
+    if (s.yearGoals && s.yearGoals[yy] != null) return goal(s.yearGoals[yy]);
+    if (String(s.yearFor || "") === yy) return goal(s.year);
+    if (today().slice(0, 4) === yy) return goal(s.year);
+    return null;
+  }
+  function yearFuelRecap(y) {
+    if (!fuelForMatthew()) return null;
+    var rows = fuelDisplayRows((D && D.fuel) || {}), i, r, w, spent = 0, gallons = 0, miles = 0, n = 0;
+    for (i = 0; i < rows.length; i++) {
+      r = rows[i];
+      w = r.at ? ctWall(Number(r.at) || 0) : null;
+      if (!w || String(w.y) !== String(y)) continue;
+      n += 1;
+      if (isFinite(Number(r.price))) spent += Math.round(Number(r.price) * 100) / 100;
+      if (isFinite(Number(r.gallons))) gallons += Math.round(Number(r.gallons) * 1000) / 1000;
+      var mi = Math.round(Number(r.odo)) - (r.displayPrev != null ? r.displayPrev : Math.round(Number(r.prev)));
+      if (isFinite(mi) && mi > 0) miles += mi;
+    }
+    if (!n) return { fills: 0, spent: null, gallons: null, miles: null };
+    return { fills: n, spent: Math.round(spent * 100) / 100, gallons: Math.round(gallons * 1000) / 1000, miles: miles };
+  }
+  function yearRecap(y) {
+    y = String(y || "2026");
+    var end = y + "-12-31", c = calc(end), hasYear = yearEntryHit(y) || yearAdjHit(y), lines = [], months = [], m, key, last, mc, mHas;
+    LINES.forEach(function (l) {
+      var lineHas = yearEntryHit(y, function (e) { return e.line === l[0]; }) || yearAdjHit(y, l[0], false) || yearAdjHit(y, l[0], true);
+      lines.push({ id: l[0], name: l[1], total: lineHas ? c.g("y", l[0]) : null, tips: lineHas && c.g("y", "tip:" + l[0]) ? c.g("y", "tip:" + l[0]) : null });
+    });
+    for (m = 1; m <= 12; m++) {
+      key = y + "-" + (m < 10 ? "0" : "") + m;
+      last = yearLastDay(y, m);
+      mHas = yearEntryHit(y, function (e) { return String(e.date || "").slice(0, 7) === key; });
+      if (!mHas) { var A = (D && D.adj) || {}; Object.keys(A).forEach(function (k) { if (A[k] && A[k].m != null && A[k].mMonth === key) mHas = true; }); }
+      mc = mHas && last ? calc(last) : null;
+      months.push({ key: key, name: MONTH_FOLDER_NAMES[m - 1], total: mc ? mc.monthTotal : null });
+    }
+    return { year: y, hasYear: hasYear, yearTotal: hasYear ? c.yearTotal : null, yearGoal: yearGoalStored(y), lines: lines, months: months, fuel: yearFuelRecap(y) };
+  }
+  function yearRecapMoney(n) { return n == null ? "\u2014" : $m(n, true); }
+  function yearRecapHtml(y) {
+    var open = !!paint.yearRecap, r = open ? yearRecap(y) : null, h = '<div class="card" id="gl-year-recap"><button type="button" class="btn" id="gl-b-year-recap" aria-expanded="' + (open ? "true" : "false") + '">' + esc(y) + " recap</button>";
+    if (!open || !r) return h + "</div>";
+    h += '<div id="gl-year-recap-body" style="margin-top:10px"><p class="fine">Read-only. Stored ' + esc(y) + " numbers only.</p>";
+    h += "<table>" + row("YEAR GOAL", yearRecapMoney(r.yearGoal)) + row("YEAR TOTAL", yearRecapMoney(r.yearTotal)) + "</table>";
+    h += '<b class="t">Income lines</b><table>' + r.lines.map(function (l) { return "<tr><td>" + esc(l.name) + '</td><td class="r">' + yearRecapMoney(l.total) + "</td></tr>" + (l.tips != null ? '<tr class="fine"><td>\u21b3 of which tips</td><td class="r">' + yearRecapMoney(l.tips) + "</td></tr>" : ""); }).join("") +
+      '<tr class="b"><td><b>TOTAL income</b></td><td class="r"><b>' + yearRecapMoney(r.yearTotal) + "</b></td></tr></table>";
+    h += '<b class="t">Months</b><table>' + r.months.map(function (mo) { return "<tr><td>" + esc(mo.name) + '</td><td class="r">' + yearRecapMoney(mo.total) + "</td></tr>"; }).join("") + "</table>";
+    if (r.fuel) h += '<b class="t">Fuel</b><table>' + row("Fuel total", yearRecapMoney(r.fuel.spent)) + row("Gallons", r.fuel.gallons == null ? "\u2014" : Number(r.fuel.gallons).toFixed(3)) + row("Miles", r.fuel.miles == null ? "\u2014" : String(r.fuel.miles)) + "</table>";
+    h += "</div></div>";
+    return h;
+  }
+  if (typeof window !== "undefined") window.__pcsGoalYearRecap = { recap: yearRecap, html: yearRecapHtml, goal: yearGoalStored, open: function (on) { paint.yearRecap = !!on; } };
   function topHtml(c) {
     var g = c.g, h = "";
     h += '<div class="row" style="justify-content:space-between"><h1>Monthly Goal</h1><button class="btn ghost" id="gl-b-lock">Lock</button></div>';
@@ -1085,6 +1164,7 @@
       row("UBER GOAL", $m(c.uberG)) + row("UBER WEEK TOTAL", $m(g("w", "uber"))) + row("UBER REMAINING", $m(left(c.uberRem))) + row("UBER TODAY'S GOAL", $m(left(c.uberDaily), true)) + "</table></div>";
     h += '<div class="card"><b class="t">Month &amp; year</b><table>' + row("MONTHLY GOAL", $m(c.monthGoal)) + row("MONTHLY TOTAL", $m(c.monthTotal)) + row("MONTHLY REMAINING", $m(left(c.monthRem))) +
       row("YEAR GOAL", $m(c.yearGoal)) + row("YEAR TOTAL", $m(c.yearTotal)) + row("YEAR REMAINING", c.yearRem != null && c.yearRem < 0 ? "ahead by " + $m(-c.yearRem) : $m(c.yearRem)) + "</table></div>";
+    h += yearRecapHtml("2026");
     h += '<div class="card"><b class="t">Income lines</b><table><tr><th></th><th class="r" style="color:var(--goldt)">Today</th><th class="r" style="color:var(--goldt)">Week</th><th class="r" style="color:var(--goldt)">Month</th><th class="r" style="color:var(--goldt)">Year</th></tr>' + LINES.map(function (l) { var k = "tip:" + l[0], tr = g("y", k) ? '<tr class="fine"><td>\u21b3 of which tips</td><td class="r">' + $m(g("d", k)) + '</td><td class="r">' + $m(g("w", k)) + '</td><td class="r">' + $m(g("m", k)) + '</td><td class="r">' + $m(g("y", k)) + "</td></tr>" : "";
       return "<tr><td>" + l[1] + '</td><td class="r">' + $m(g("d", l[0])) + '</td><td class="r">' + $m(g("w", l[0])) + '</td><td class="r">' + $m(g("m", l[0])) + '</td><td class="r">' + $m(g("y", l[0])) + "</td></tr>" + tr; }).join("") +
       '<tr class="b"><td><b>TOTAL income</b></td><td class="r"><b>' + $m(c.dayGross) + '</b></td><td class="r"><b>' + $m(c.weekTotal) + '</b></td><td class="r"><b>' + $m(c.monthTotal) + '</b></td><td class="r"><b>' + $m(c.yearTotal) + "</b></td></tr></table>" + oldExpNote() + "</div>";
@@ -1179,6 +1259,7 @@
   if (typeof window !== "undefined") window.__pcsGoalNote = { clean: noteClean, set: noteSet, cell: noteCell, MAX: 120 };
   function bindTop() {
     bindReturnToday(); bindMonthPick();
+    var yr = document.getElementById("gl-b-year-recap"); if (yr) yr.onclick = function () { paint.yearRecap = !paint.yearRecap; paintTop(); };
     var sb = document.getElementById("gl-b-sun"); if (sb) sb.onclick = function () { sunToggle(); };
     Array.prototype.forEach.call(document.querySelectorAll("#gl-past [data-day]"), function (b) { b.onclick = function () { var box = document.querySelector("#gl-past .gl-past-scroll") || document.getElementById("gl-past"), top = box ? box.scrollTop : 0; pickDay(b.getAttribute("data-day")); paint(); var next = document.querySelector("#gl-past .gl-past-scroll") || document.getElementById("gl-past"); if (next) { next.scrollTop = top; var on = next.querySelector("[aria-pressed=true]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest" }); } var det = document.getElementById("gl-day-tape") || document.querySelector("#gl-top .card.day .total"); if (det && det.scrollIntoView) det.scrollIntoView({ block: "nearest" }); }; });
     (function () { var box = document.getElementById("gl-past"); if (!box) return; box.onkeydown = function (e) { if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return; var keys = box.querySelectorAll("[data-day]"); if (!keys.length) return; e.preventDefault(); var i = Array.prototype.indexOf.call(keys, document.activeElement), n = e.key === "ArrowDown" ? Math.min(keys.length - 1, (i < 0 ? -1 : i) + 1) : Math.max(0, i < 0 ? 0 : i - 1); keys[n].focus(); }; })();
@@ -1266,7 +1347,7 @@
     idb().then(function () { lockNow(); }).catch(function () { app.innerHTML = '<p class="err">This browser cannot store the ledger (private browsing?).</p>'; });
   }
   function glClose() { paint.dayPick = null; paint.monthPick = ""; kpClose(); kpEl = null; if (D && dek) { try { stamp(D); } catch (e) {} } dek = null; D = null; SY.pw = ""; clearTimeout(SY.t); app = null; var ov = document.getElementById("gl-screen"); if (ov) ov.remove(); }
-  if (typeof module !== "undefined" && module.exports) module.exports = { stamp: stamp, merge: merge, packVault: packVault, unpackVault: unpackVault, sealData: sealData, openData: openData, openWithPassword: openWithPassword, kek: kek, wrap: wrap, setYearTotal: setYearTotal, _get: function () { return D; }, migrate: migrate, applySets: applySets, derived: derived, mtd: mtd, _set: function (d) { D = d; }, calc: calc, ytdTotal: ytdTotal, ADJ: ADJ, weeksLeft: weeksLeft, numPad: numPad, kpPress: kpPress, kpBtn: kpBtn, glOpen: glOpen, weekEarned: weekEarned, weekBar: weekBar, sunLine: sunLine, sunToggleHtml: sunToggleHtml, sunToggle: sunToggle, fix76j: fix76j, snapToday: snapToday, howAll: howAll, howToday: howToday, topHtml: topHtml, paint: paint, gsSet: gsSet, gsOn: function () { return GS; }, gsLineTxt: gsLineTxt, syncNow: syncNow, _SY: SY, _dek: function () { return dek; }, _setDek: function (k) { dek = k; }, adoptRemote: adoptRemote, godLink: godLink, syncAtTxt: syncAtTxt, gsBarHtml: gsBarHtml, restoreScreen: restoreScreen, lockNow: lockNow, firstRun: firstRun, pinScreen: pinScreen, _setApp: function (a) { app = a; }, saveLocal: function () { return save(true); } };
+  if (typeof module !== "undefined" && module.exports) module.exports = { stamp: stamp, merge: merge, packVault: packVault, unpackVault: unpackVault, sealData: sealData, openData: openData, openWithPassword: openWithPassword, kek: kek, wrap: wrap, setYearTotal: setYearTotal, _get: function () { return D; }, migrate: migrate, applySets: applySets, derived: derived, mtd: mtd, _set: function (d) { D = d; }, yearRecap: yearRecap, calc: calc, ytdTotal: ytdTotal, ADJ: ADJ, weeksLeft: weeksLeft, numPad: numPad, kpPress: kpPress, kpBtn: kpBtn, glOpen: glOpen, weekEarned: weekEarned, weekBar: weekBar, sunLine: sunLine, sunToggleHtml: sunToggleHtml, sunToggle: sunToggle, fix76j: fix76j, snapToday: snapToday, howAll: howAll, howToday: howToday, topHtml: topHtml, paint: paint, gsSet: gsSet, gsOn: function () { return GS; }, gsLineTxt: gsLineTxt, syncNow: syncNow, _SY: SY, _dek: function () { return dek; }, _setDek: function (k) { dek = k; }, adoptRemote: adoptRemote, godLink: godLink, syncAtTxt: syncAtTxt, gsBarHtml: gsBarHtml, restoreScreen: restoreScreen, lockNow: lockNow, firstRun: firstRun, pinScreen: pinScreen, _setApp: function (a) { app = a; }, saveLocal: function () { return save(true); } };
   window.__pcsGoalOpen = glOpen; window.__pcsGoalSyncOn = function () { return GS; }; window.__pcsGoalGodLink = godLink; window.__pcsGoalClose = glClose; window.__pcsGoalFirstRun = firstRun; window.__pcsGoalPinScreen = pinScreen;
   document.addEventListener("click", function (e) { var t = e.target.closest ? e.target.closest("[data-god-menu=goal]") : null; if (t) { e.stopPropagation(); glOpen(); } }, true);
 })();
