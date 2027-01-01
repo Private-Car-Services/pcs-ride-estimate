@@ -17858,11 +17858,11 @@
       if (any) legTot = sum;
     }
     if (!leg) legTot = null;
-    var tip = null, grand = null;
+    var tip = null;
     if (paid && q && q.tipCents != null) tip = closeoutCents(q.tipCents);
     if (paid && tip == null && M && M.pay && M.pay.tipCents != null) tip = closeoutCents(M.pay.tipCents);
-    if (paid && q && q.paidTotalCents != null) grand = closeoutCents(q.paidTotalCents);
-    if (grand == null && tot != null && tip != null) grand = tot + tip;
+    var grand = tot != null && tip != null ? tot + tip : (paid && q && q.paidTotalCents != null ? closeoutCents(q.paidTotalCents) : null);
+    if (paid && q && q.paidTotalCents != null && tip != null && tot != null && closeoutCents(q.paidTotalCents) !== tot + tip) { tip = null; grand = null; }
     var payUrl = ""; try { payUrl = rideSquareHttps(rideCustomerPayUrl(r || {})); } catch (e5) { payUrl = ""; }
     return { ride: r, sq: q, invoiceNo: no, paid: paid, cash: cash, totalCents: tot, legTotalCents: legTot, tipCents: tip, grandCents: grand, payUrl: payUrl };
   }
@@ -17873,12 +17873,10 @@
     html += '<p class="meter-sub" id="meter-inv-status">Invoice #' + esc(inv.invoiceNo) + " · " + (inv.paid ? (inv.cash ? "Paid cash" : "Paid") : "Unpaid") + "</p>";
     if (inv.legTotalCents != null) html += '<p class="meter-sub" id="meter-this-leg">This leg: ' + money(inv.legTotalCents) + "</p>";
     html += '<div class="total-row"><span>Total</span><span id="meter-total">' + (inv.totalCents == null ? "\u2014" : money(inv.totalCents)) + "</span></div>";
-    if (!inv.paid) {
-      html += '<span class="pcs-prepaid-totals" id="meter-inv-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
-        [["Total plus tax", inv.totalCents, "ptot-total"], ["Tip", inv.tipCents, "ptot-tip"], ["Grand total", inv.grandCents, "ptot-grand"]].map(function (x) {
-          return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + (x[1] == null ? "\u2014" : esc(money(x[1]))) + "</span></span>";
-        }).join("") + "</span>";
-    }
+    html += '<span class="pcs-prepaid-totals" id="meter-inv-totals" style="display:block;margin:8px 4px 2px;padding-top:8px;border-top:1px solid #b8f0c8;font-size:17px;font-weight:700;color:#fff;text-align:left">' +
+      [["Total plus tax", inv.totalCents, "ptot-total"], ["Tip", inv.tipCents, "ptot-tip"], ["Grand total", inv.grandCents, "ptot-grand"]].map(function (x) {
+        return '<span data-ptot="' + x[2] + '" style="display:flex;justify-content:space-between;gap:12px;margin:2px 0' + (x[2] === "ptot-grand" ? ";font-weight:900;font-size:19px" : "") + '"><span>' + x[0] + "</span><span>" + (x[1] == null ? "\u2014" : esc(money(x[1]))) + "</span></span>";
+      }).join("") + "</span>";
     html += "</div>";
     return html;
   }

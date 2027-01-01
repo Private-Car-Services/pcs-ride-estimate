@@ -148,6 +148,17 @@ function assertInvoiceCloseout(html, invoiceNo, total, leg, paidWord) {
   assert.equal(html.indexOf("This leg: \u2014"), -1);
   assert.ok(html.indexOf(paidWord) >= 0, html);
 }
+function invoiceTotalsBlock(html) {
+  const start = html.indexOf('id="meter-inv-totals"');
+  assert.ok(start >= 0, "invoice card is missing Total plus tax / Tip / Grand total: " + html);
+  return html.slice(start, start + 1400);
+}
+function assertInvoiceTotals(html, total, tip, grand) {
+  const block = invoiceTotalsBlock(html);
+  assert.ok(block.indexOf("Total plus tax") >= 0 && block.indexOf(total) >= 0, block);
+  assert.ok(block.indexOf(">Tip<") >= 0 && block.indexOf(tip) >= 0, block);
+  assert.ok(block.indexOf("Grand total") >= 0 && block.indexOf(grand) >= 0, block);
+}
 
 test("#000688 trip 1 shows invoice total $132.53, This leg $58.20, Unpaid, and no Square line list", function () {
   const a = loadApp();
@@ -262,7 +273,56 @@ test("paid invoice close-out shows Paid, invoice total, and Done; no Pay now", f
   assert.equal(html.indexOf("This leg:"), -1, "single ride #000682 has no leg");
   assert.equal(html.indexOf('id="meter-pay"'), -1);
   assert.ok(html.indexOf('id="meter-done"') >= 0);
-  assert.ok(html.indexOf("Total plus tax") >= 0 && html.indexOf("Tip") >= 0 && html.indexOf("Grand total") >= 0, html);
+  assertInvoiceCloseout(html, "000682", "$83.03", "", "Paid");
+  assertInvoiceTotals(html, "$83.03", "$15.34", "$98.37");
+});
+
+test("Square already showing the invoice paid keeps Total plus tax / Tip / Grand total on the close-out", function () {
+  const a = loadApp();
+  const rides = [{
+    id: "icloud_758225ba423ebec75a3f", prepaid: true, prepaidInvoiceNo: "000682", prepaidAmountCents: 7670, prepaidTaxCents: 633,
+    assignedDriverId: "mwragge_privatetaxiservices_net", status: "completed",
+    sqInvoice: { number: "000682", paid: true, status: "PAID", subtotalCents: 7670, taxCents: 633, totalCents: 8303, tipCents: 1534, paidTotalCents: 9837 }
+  }];
+  const M = meterEnded({ schedId: "icloud_758225ba423ebec75a3f", payChk: "fin", prepaid: { invoiceNo: "000682", amountCents: 7670, taxCents: 633, squarePaid: true } });
+  a.st.scheduledRides = rides;
+  const n = a.close.invoice(M);
+  assert.equal(n.paid, true);
+  assert.equal(n.tipCents, 1534);
+  assert.equal(n.grandCents, 9837);
+  const html = a.html(M, rides);
+  assert.ok(html.indexOf("Paid") >= 0, html);
+  assertInvoiceCloseout(html, "000682", "$83.03", "", "Paid");
+  assertInvoiceTotals(html, "$83.03", "$15.34", "$98.37");
+  assert.equal(html.indexOf('id="meter-pay"'), -1);
+});
+
+test("cash marked on the board keeps Total plus tax / Tip / Grand total on the paid invoiced close-out", function () {
+  const a = loadApp();
+  const row = ride688t1({ paidCash: { by: "driver", driverId: "mwragge_privatetaxiservices_net", method: "cash", cents: 13253 } });
+  a.st.scheduledRides = [row, ride688t2()];
+  const n = a.close.invoice(meterEnded());
+  assert.equal(n.paid, true);
+  assert.equal(n.cash, true);
+  const html = a.html(meterEnded(), a.st.scheduledRides);
+  assert.ok(html.indexOf("Paid cash") >= 0 || html.indexOf("Paid") >= 0, html);
+  assertInvoiceCloseout(html, "000688", "$132.53", "$58.20", "Paid cash");
+  assertInvoiceTotals(html, "$132.53", "\u2014", "\u2014");
+  assert.equal(html.indexOf("meter-inv-line-"), -1);
+});
+
+test("ride marked paid cash in the app keeps Total plus tax / Tip / Grand total", function () {
+  const a = loadApp();
+  a.st.scheduledRides = [ride688t1(), ride688t2()];
+  const M = meterEnded({ status: "paid", pay: { status: "paid_other", method: "cash", amountCents: 13253 } });
+  const n = a.close.invoice(M);
+  assert.equal(n.paid, true);
+  assert.equal(n.cash, true);
+  const html = a.html(M, a.st.scheduledRides);
+  assert.ok(html.indexOf("Paid cash") >= 0 || html.indexOf("cash") >= 0, html);
+  assertInvoiceCloseout(html, "000688", "$132.53", "$58.20", "Paid cash");
+  assertInvoiceTotals(html, "$132.53", "\u2014", "\u2014");
+  assert.ok(html.indexOf('id="meter-done"') >= 0);
 });
 
 test("cash recorded in the app counts as settled", function () {
@@ -273,6 +333,7 @@ test("cash recorded in the app counts as settled", function () {
   assert.equal(n.paid, true);
   const html = a.html(meterEnded(), a.st.scheduledRides);
   assert.ok(html.indexOf("Paid cash") >= 0 || html.indexOf("Paid") >= 0, html);
+  assertInvoiceTotals(html, "$132.53", "\u2014", "\u2014");
 });
 
 test("cash meter ride keeps the original Ride ended screen with fare breakdown", function () {
