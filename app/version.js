@@ -3,7 +3,7 @@
    ranks "v2.0b" below "v77.x", so they never offered the update. This decoy reads newer to them (banner + reload); the v2+
    compare ranks every v7x/v9x below v2.x, so current copies ignore it. Not code, never runs: var APP_VERSION = "v99.0" */
 (function () {
-  var APP_VERSION = "v3.0d";
+  var APP_VERSION = "v3.0e";
   window.PCS_APP_VERSION = APP_VERSION;
   /* "v72r" -> [72, "r"]; returns <0 if a is older than b. Unknown/missing counts as oldest. */
   /* v2.0a (Harry r2): a first number < 70 is the NEW v2+ line, newer than every v77.x.
@@ -48,10 +48,24 @@
        - When I end this ride
        - When I go on break or clock out
        - Schedule the update (date/time picker)
-     No dismisses the pop-up for that version and leaves a non-blocking top banner. */
+     No dismisses the pop-up for that version and leaves a non-blocking top banner.
+     Cancel closes the pop-up with no update and no reload; it stays closed for this session. */
   var src = (document.currentScript && document.currentScript.src) || "";
   var PLAN_KEY = "pcs-update-plan";
+  var CANCEL_KEY = "pcs-update-cancel";
   var newer = "", declined = "", lastCheck = 0;
+  function cancelledThisSession() {
+    if (declined && declined === newer) return true;
+    try { return !!(newer && sessionStorage.getItem(CANCEL_KEY) === newer); } catch (e) { return false; }
+  }
+  function markCancelled() {
+    declined = newer;
+    try { if (newer) sessionStorage.setItem(CANCEL_KEY, newer); } catch (e) {}
+    var b = document.getElementById("pcs-update-banner");
+    if (b && b.parentNode) b.parentNode.removeChild(b);
+    var w = document.getElementById("pcs-update-popup");
+    if (w && w.parentNode) w.parentNode.removeChild(w);
+  }
   function readPlan() {
     try { var o = JSON.parse(localStorage.getItem(PLAN_KEY) || "null"); return o && typeof o === "object" ? o : null; } catch (e) { return null; }
   }
@@ -106,7 +120,7 @@
     return false;
   }
   function showPopup() {
-    if (!document.body || !newer || declined === newer || document.getElementById("pcs-update-popup")) return;
+    if (!document.body || !newer || cancelledThisSession() || document.getElementById("pcs-update-popup")) return;
     var existing = readPlan();
     if (existing && existing.version === newer) { banner(planBannerLabel(existing)); return; }
     var w = document.createElement("div");
@@ -140,6 +154,14 @@
     no.type = "button";
     no.textContent = "No";
     no.style.cssText = "flex:1;min-height:48px;background:#26302a;color:#eef7f0;border:1px solid #6b7f72;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;cursor:pointer;";
+    var cancel = document.createElement("button");
+    cancel.id = "pcs-update-cancel";
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.style.cssText = "display:block;width:100%;min-height:48px;margin-top:10px;background:#26302a;color:#eef7f0;border:1px solid #6b7f72;border-radius:10px;font:700 16px system-ui,-apple-system,sans-serif;cursor:pointer;";
+    cancel.addEventListener("click", function () {
+      markCancelled();
+    });
     /* Dropdown section: hidden until the user taps No */
     var laterWrap = document.createElement("div");
     laterWrap.id = "pcs-update-later-wrap";
@@ -202,6 +224,7 @@
     box.appendChild(title);
     box.appendChild(msg);
     box.appendChild(row);
+    box.appendChild(cancel);
     box.appendChild(laterWrap);
     w.appendChild(box);
     document.body.appendChild(w);
@@ -212,7 +235,7 @@
   }
   function check() {
     if (!src || !window.fetch || Date.now() - lastCheck < 15000) {
-      if (newer) { if (!checkPlan() && declined !== newer) showPopup(); }
+      if (newer) { if (!checkPlan() && !cancelledThisSession()) showPopup(); }
       return;
     }
     lastCheck = Date.now();
